@@ -1,0 +1,6 @@
+node_modules/
+.next/
+.npm-cache/
+public/images/
+*.tsbuildinfo
+next-env.d.ts
