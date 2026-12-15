@@ -2,5 +2,7 @@ node_modules/
 .next/
 .npm-cache/
 public/images/
+/Projects/
+/data/
 *.tsbuildinfo
 next-env.d.ts

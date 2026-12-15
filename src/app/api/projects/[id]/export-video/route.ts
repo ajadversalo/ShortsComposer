@@ -1,0 +1,142 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { access, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { getNarration, getProject, getScenes, getTransition } from '@/lib/projects';
+import { randomUUID } from 'node:crypto';
+
+export const runtime = 'nodejs';
+type ExportJob = { projectName: string; output: string; progress: number; status: 'running' | 'done' | 'error'; error?: string };
+const jobs: Map<string, ExportJob> = (globalThis as typeof globalThis & { videoExportJobs?: Map<string, ExportJob> }).videoExportJobs ?? new Map();
+(globalThis as typeof globalThis & { videoExportJobs?: Map<string, ExportJob> }).videoExportJobs = jobs;
+
+function runFfmpeg(args: string[], job: ExportJob, durationSeconds: number) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn('ffmpeg', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let errorText = '';
+    let progressLine = '';
+    child.stdout.on('data', data => {
+      progressLine += String(data);
+      const lines = progressLine.split(/\r?\n/); progressLine = lines.pop() ?? '';
+      for (const line of lines) {
+        if (line.startsWith('out_time_us=')) job.progress = Math.min(99, Math.floor((Number(line.slice(11)) / 1_000_000 / durationSeconds) * 100));
+        if (line === 'progress=end') job.progress = 100;
+      }
+    });
+    child.stderr.on('data', chunk => { errorText += String(chunk); if (errorText.length > 6000) errorText = errorText.slice(-6000); });
+    child.on('error', error => reject(new Error(`Could not start FFmpeg: ${error.message}`)));
+    child.on('close', code => code === 0 ? resolve() : reject(new Error(`FFmpeg failed: ${errorText.slice(-1200)}`)));
+  });
+}
+
+function normalize(text: string) { return text.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' '); }
+function parseTime(value: string) { const match = value.match(/(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/); return match ? Number(match[1])*3600+Number(match[2])*60+Number(match[3])+Number(match[4])/1000 : 0; }
+function lastSrtEnd(srt: string) { const ends = [...srt.matchAll(/-->\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})/g)].map(match => parseTime(match[1])); return ends.length ? Math.max(...ends) : 0; }
+function cueStartForPhrase(srt: string, phrase: string): number | undefined {
+  const normalizedPhrase = normalize(phrase);
+  if (!normalizedPhrase) return undefined;
+  const blocks = srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/);
+  let transcript = '';
+  const starts: number[] = [];
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/); const timeLine = lines.find(line => line.includes('-->'));
+    if (!timeLine) continue;
+    const start = parseTime(timeLine.split('-->')[0]);
+    const text = normalize(lines.slice(lines.indexOf(timeLine)+1).join(' '));
+    if (!text) continue;
+    if (transcript) { transcript += ' '; starts.push(start); }
+    transcript += text;
+    for (let i = 0; i < text.length; i++) starts.push(start);
+  }
+  const first = transcript.indexOf(normalizedPhrase);
+  if (first < 0 || transcript.indexOf(normalizedPhrase, first + 1) >= 0) return undefined;
+  return starts[first];
+}
+
+function probeDuration(file: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('ffprobe', ['-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',file], { windowsHide: true, stdio: ['ignore','pipe','pipe'] });
+    let output = ''; let error = '';
+    child.stdout.on('data', chunk => output += String(chunk)); child.stderr.on('data', chunk => error += String(chunk));
+    child.on('error', e => reject(new Error(`Could not start FFprobe: ${e.message}`)));
+    child.on('close', code => { const duration = Number(output.trim()); if (code === 0 && Number.isFinite(duration) && duration > 0) resolve(duration); else reject(new Error(`Could not read narration duration. ${error}`)); });
+  });
+}
+
+export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const project = getProject(id);
+  if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
+  try {
+    let scenes = getScenes(id).filter(scene => scene.image);
+    if (!scenes.length) {
+      const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
+      scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '' })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
+    }
+    if (!scenes.length) return NextResponse.json({ error: 'Import at least one image before exporting.' }, { status: 400 });
+    const narration = getNarration(id);
+    const transition = getTransition(id);
+    const srtPath = path.join(project.folderPath, 'SRT', 'captions.srt');
+    const srt = await readFile(srtPath, 'utf8').catch(() => '');
+    const audioPath = narration ? path.join(project.folderPath, 'Audio', narration) : undefined;
+    const audioDuration = audioPath ? await probeDuration(audioPath).catch(() => undefined) : undefined;
+    const imagePaths = scenes.map(scene => path.join(project.folderPath, 'Images', scene.image));
+    await Promise.all(imagePaths.map(file => access(file)));
+    const starts = scenes.map((scene, index) => index === 0 ? 0 : srt && scene.startPhrase.trim() ? cueStartForPhrase(srt, scene.startPhrase) : index * 3);
+    const missing = scenes.map((scene, index) => srt && index > 0 && scene.startPhrase.trim() && starts[index] === undefined ? scene.startPhrase : null).filter(Boolean);
+    if (missing.length) return NextResponse.json({ error: `Could not find a unique SRT match for: ${missing.join('; ')}` }, { status: 400 });
+    const sceneStarts = starts as number[];
+    if (sceneStarts.some((time, index) => index > 0 && time <= sceneStarts[index-1])) return NextResponse.json({ error: 'Scene phrases must appear in order.' }, { status: 400 });
+    const totalDuration = Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
+    const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
+    const fadeSeconds = transition === 'cut' ? 0 : 0.5;
+    if (fadeSeconds && durations.slice(0, -1).some(length => length <= fadeSeconds)) return NextResponse.json({ error: 'Crossfade needs at least 0.5 seconds between scene start phrases.' }, { status: 400 });
+    const outputDir = path.join(project.folderPath, 'Exports');
+    await mkdir(outputDir, { recursive: true });
+    const jobId = randomUUID();
+    const output = path.join(outputDir, `video-${jobId}.mp4`);
+    const job: ExportJob = { projectName: project.name, output, progress: 0, status: 'running' };
+    jobs.set(jobId, job);
+    void (async () => {
+      try {
+        const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
+        for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? fadeSeconds : 0)).toFixed(3), '-i', imagePaths[i]);
+        if (audioPath && audioDuration) args.push('-i', audioPath);
+        const filters = imagePaths.map((_, index) => `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p[v${index}]`);
+        if (transition !== 'cut' && imagePaths.length > 1) {
+          let previous = '[v0]';
+          const xfadeType = transition === 'crossfade' ? 'fade' : transition;
+          for (let index = 1; index < imagePaths.length; index++) {
+            const outputLabel = index === imagePaths.length - 1 ? '[outv]' : `[x${index}]`;
+            filters.push(`${previous}[v${index}]xfade=transition=${xfadeType}:duration=${fadeSeconds}:offset=${sceneStarts[index].toFixed(3)}${outputLabel}`);
+            previous = outputLabel;
+          }
+        } else {
+          const concatInputs = imagePaths.map((_, index) => `[v${index}]`).join('');
+          filters.push(`${concatInputs}concat=n=${imagePaths.length}:v=1:a=0[outv]`);
+        }
+        args.push('-filter_complex', filters.join(';'), '-map', '[outv]');
+        if (audioPath && audioDuration) args.push('-map', `${imagePaths.length}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
+        args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', totalDuration.toFixed(3), '-movflags', '+faststart', output);
+        await runFfmpeg(args, job, totalDuration); job.progress = 100; job.status = 'done';
+      } catch (error) { job.status = 'error'; job.error = error instanceof Error ? error.message : 'Video export failed.'; }
+    })();
+    return NextResponse.json({ jobId }, { status: 202 });
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error ? error.message : 'Could not create the video.' }, { status: 500 });
+  }
+}
+
+export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const project = getProject(id);
+  const jobId = request.nextUrl.searchParams.get('jobId');
+  const job = jobId ? jobs.get(jobId) : undefined;
+  if (!project || !job) return NextResponse.json({ error: 'Export job not found.' }, { status: 404 });
+  if (job.status === 'error') return NextResponse.json({ error: job.error }, { status: 500 });
+  if (job.status !== 'done') return NextResponse.json({ status: job.status, progress: job.progress });
+  if (request.nextUrl.searchParams.get('download') !== '1') return NextResponse.json({ status: job.status, progress: 100 });
+  const bytes = await readFile(job.output);
+  await rm(job.output, { force: true }); jobs.delete(jobId!);
+  return new NextResponse(bytes, { headers: { 'Content-Type': 'video/mp4', 'Content-Disposition': `attachment; filename="${job.projectName.replace(/[^a-z0-9-_]+/gi, '-')}.mp4"`, 'Content-Length': String(bytes.byteLength) } });
+}

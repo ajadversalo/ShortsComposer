@@ -1,28 +1,60 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { getProject } from '@/lib/projects';
 
 export const runtime = 'nodejs';
-const folder = path.join(process.cwd(), 'public', 'images');
 const allowed = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 
-export async function GET() {
-  await mkdir(folder, { recursive: true });
-  const files = (await readdir(folder, { withFileTypes: true }))
+async function imageFolder(projectId: string) {
+  const project = getProject(projectId);
+  if (!project) return undefined;
+  const target = path.resolve(project.folderPath, 'Images');
+  if (!target.startsWith(`${path.resolve(project.folderPath)}${path.sep}`)) return undefined;
+  await mkdir(target, { recursive: true });
+  return target;
+}
+
+export async function GET(request: NextRequest) {
+  const projectId = request.nextUrl.searchParams.get('projectId');
+  const target = projectId ? await imageFolder(projectId) : undefined;
+  if (!target) return NextResponse.json({ error: 'Choose a valid project.' }, { status: 400 });
+  const filename = request.nextUrl.searchParams.get('filename');
+  if (filename) {
+    const extension = path.extname(filename).toLowerCase();
+    if (!allowed.has(extension) || path.basename(filename) !== filename) return NextResponse.json({ error: 'Image not found.' }, { status: 404 });
+    try {
+      const contentType = extension === '.png' ? 'image/png' : extension === '.webp' ? 'image/webp' : 'image/jpeg';
+      return new NextResponse(await readFile(path.join(target, filename)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } });
+    } catch { return NextResponse.json({ error: 'Image not found.' }, { status: 404 }); }
+  }
+  const files = (await readdir(target, { withFileTypes: true }))
     .filter((entry) => entry.isFile() && allowed.has(path.extname(entry.name).toLowerCase()))
-    .map((entry) => entry.name);
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
   return NextResponse.json(files);
 }
 
 export async function POST(request: NextRequest) {
   const data = await request.formData();
+  const projectId = data.get('projectId');
+  const target = typeof projectId === 'string' ? await imageFolder(projectId) : undefined;
+  if (!target) return NextResponse.json({ error: 'Choose a valid project.' }, { status: 400 });
   const file = data.get('file');
   if (!(file instanceof File)) return NextResponse.json({ error: 'Choose an image file.' }, { status: 400 });
   const extension = path.extname(file.name).toLowerCase();
   if (!allowed.has(extension) || !file.type.startsWith('image/')) return NextResponse.json({ error: 'Only PNG, JPEG and WebP images are supported.' }, { status: 415 });
   const filename = path.basename(file.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
   if (!filename) return NextResponse.json({ error: 'The filename is not valid.' }, { status: 400 });
-  await mkdir(folder, { recursive: true });
-  await writeFile(path.join(folder, filename), Buffer.from(await file.arrayBuffer()));
-  return NextResponse.json({ filename, previewUrl: `/images/${encodeURIComponent(filename)}` });
+  await writeFile(path.join(target, filename), Buffer.from(await file.arrayBuffer()));
+  return NextResponse.json({ filename, previewUrl: `/api/images?projectId=${encodeURIComponent(String(projectId))}&filename=${encodeURIComponent(filename)}` });
+}
+
+export async function DELETE(request: NextRequest) {
+  const projectId = request.nextUrl.searchParams.get('projectId');
+  const filename = request.nextUrl.searchParams.get('filename');
+  const target = projectId ? await imageFolder(projectId) : undefined;
+  if (!target || !filename || path.basename(filename) !== filename || !allowed.has(path.extname(filename).toLowerCase())) return NextResponse.json({ error: 'Choose a valid project image.' }, { status: 400 });
+  try { await unlink(path.join(target, filename)); return NextResponse.json({ ok: true }); }
+  catch { return NextResponse.json({ error: 'Image could not be deleted.' }, { status: 404 }); }
 }

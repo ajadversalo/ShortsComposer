@@ -1,0 +1,89 @@
+# Shorts Composer
+
+A local Next.js app for organizing a short-form video project, mapping scene images to narration phrases, and exporting a vertical MP4 with FFmpeg.
+
+## Requirements
+
+- Node.js 24 or later. The app uses Node's built-in SQLite module for local project metadata.
+- FFmpeg and FFprobe available on `PATH` for video export. On Windows, the FFmpeg Essentials build can be installed with:
+
+  ```powershell
+  winget install "FFmpeg (Essentials Build)"
+  ```
+
+  Restart the terminal and development server after installing. Check the tools with `ffmpeg -version` and `ffprobe -version`.
+
+## Run locally
+
+```powershell
+npm install
+npm run dev
+```
+
+Open [http://localhost:3001](http://localhost:3001). To create a production build, run `npm run build`, then `npm run start`.
+
+## Project storage
+
+Projects are local to this machine. Project records and scene mappings are stored in `data/projects.sqlite`. Project files are stored under `Projects/<Project Name>`:
+
+```text
+Projects/
+└── My Short/
+    ├── Audio/
+    │   └── narration.mp3
+    ├── Images/
+    ├── Script/
+    │   └── scenes.json
+    ├── SRT/
+    │   └── captions.srt
+    ├── Thumbnail/
+    └── Exports/
+```
+
+The folders are created when a project is created. `Thumbnail` and `Exports` are created when first needed. Keep the `Projects` and `data` directories together with the app to retain your projects. The project folder path is held in the local SQLite database.
+
+## Dashboard
+
+The Home dashboard lists projects. Use **New Project** to make one, or open a project to choose a tool. A project card can have an optional thumbnail, saved in its `Thumbnail` folder.
+
+### Project library
+
+The project library is the place to add and manage imported files. The image drop area handles images. **Import Assets** accepts multiple MP3, SRT, and JSON files and routes them by extension:
+
+- PNG, JPG/JPEG, and WebP images are copied to `Images` and shown as draggable thumbnails. Use the trash icon on an image to delete it; scene assignments to that image are cleared.
+- One MP3 narration is stored as `Audio/narration.mp3`. Importing another replaces it.
+- One SRT file is stored as `SRT/captions.srt`. Importing another replaces it. The upload checks for SRT-style timestamps.
+- A JSON scene mapping can be imported into the project's shared scene list.
+
+The library also lists the saved `Script/scenes.json` mapping. That saved mapping can be deleted from the library; deleting the file does not delete the scenes stored in SQLite.
+
+## JSON Builder
+
+JSON Builder has a shared scene editor. Add scenes, drag an image onto a scene, enter the narration phrase that starts the scene, and drag scenes to reorder them. Scene edits autosave to SQLite and are shared with Video Composer.
+
+The JSON preview contains an array of `{ "image", "startPhrase" }` mappings. **Copy JSON** copies the preview. **Save JSON** writes the current mappings to `Script/scenes.json` as well as saving the current scene list. **Export JSON** downloads the mapping as `scenes.json`.
+
+## Video Composer and synchronization
+
+Video Composer uses the same project scenes as JSON Builder. For synchronized export, import:
+
+1. Scene images and a start phrase for each scene.
+2. Optionally, the full narration as one MP3.
+3. Optionally, an SRT file whose cue text contains each scene's start phrase.
+
+The first scene's image is shown from the start of the video. When an SRT is present, each later scene begins at the start time of its matching SRT cue and remains visible until the next scene begins. Without an SRT, each scene is shown for three seconds. If there are no saved scene mappings, the image library is exported in filename order with the same three-second timing. The last image remains until the narration ends, or for its default scene duration when there is no audio. MP3 and SRT are optional. FFmpeg exports a 1080 × 1920 (9:16) MP4, adding AAC narration when an MP3 is present. A saved `scenes.json` file is not required; the project scene list is stored in SQLite. The export dialog shows FFmpeg progress.
+
+The Scene editor's project-wide **Transition** setting is saved with the project. Options are **Cut**, **Crossfade**, **Dissolve**, **Wipe left/right**, **Slide left/right**, and **Circle reveal**. Effects run for half a second beginning at each matched cue time. Transition export requires at least half a second between consecutive scene starts.
+
+Phrase matching ignores capitalization, punctuation, and diacritical marks. A later scene phrase must have one unique match in the SRT. Phrases must match in the same order as the scenes and occur before the audio ends; export reports an error when a match is missing, duplicated, or out of order. SRT cue timing gives cue-level precision, not exact word-level alignment. Captions are not burned into the video.
+
+The exported MP4 is temporarily generated in `Exports` and downloaded by the browser. The imported MP3 and SRT remain in their project folders.
+
+## Useful commands
+
+```powershell
+npm run dev       # Development server on port 3001
+npm run build     # Production build
+npm run start     # Run the production build
+npx tsc --noEmit  # TypeScript check
+```
