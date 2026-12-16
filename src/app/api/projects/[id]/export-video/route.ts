@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { access, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { getNarration, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
@@ -43,6 +43,16 @@ function srtCues(srt: string): SrtCue[] {
     const timeIndex = lines.indexOf(timeLine);
     return [{ start, text: lines.slice(timeIndex + 1).join(' ') }];
   });
+}
+function captionsForScenes(srt: string, starts: number[], scenes: { includeCaption?: boolean }[]): string {
+  return srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).filter(block => {
+    const lines = block.split(/\r?\n/);
+    const timeLine = lines.find(line => line.includes('-->'));
+    if (!timeLine) return false;
+    const start = parseTime(timeLine.split('-->')[0]);
+    const sceneIndex = starts.findIndex((sceneStart, index) => start >= sceneStart && start < (starts[index + 1] ?? Number.POSITIVE_INFINITY));
+    return sceneIndex >= 0 && scenes[sceneIndex]?.includeCaption !== false;
+  }).join('\n\n') + '\n';
 }
 function nextSrtStart(srt: string, after: number): number | undefined { return srtCues(srt).find(cue => cue.start > after)?.start; }
 function bestSrtStart(srt: string, phrase: string, after: number): number | undefined {
@@ -97,14 +107,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-    const body = await request.json().catch(() => ({})) as { scenes?: { id?: string; image?: string; startPhrase?: string }[] };
+    const body = await request.json().catch(() => ({})) as { captions?: boolean; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean }[] };
+    const burnCaptions = body.captions !== false;
     const requestedScenes = Array.isArray(body.scenes)
-      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '' }))
+      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false }))
       : [];
     let scenes = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
-      scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '' })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
+      scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
     }
     if (!scenes.length) return NextResponse.json({ error: 'Import at least one image before exporting.' }, { status: 400 });
     const narration = getNarration(id);
@@ -136,6 +147,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     await mkdir(outputDir, { recursive: true });
     const jobId = randomUUID();
     const output = path.join(outputDir, `video-${jobId}.mp4`);
+    const captionsEnabled = burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
+    let captionPath = srtPath;
+    if (captionsEnabled && scenes.some(scene => scene.includeCaption === false)) {
+      captionPath = path.join(outputDir, `captions-${jobId}.srt`);
+      await writeFile(captionPath, captionsForScenes(srt, sceneStarts, scenes), 'utf8');
+    }
     const job: ExportJob = { projectName: project.name, output, progress: 0, status: 'running' };
     jobs.set(jobId, job);
     void (async () => {
@@ -157,8 +174,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           filters.push(`${concatInputs}concat=n=${imagePaths.length}:v=1:a=0[outv]`);
         }
         let videoLabel = '[outv]';
-        if (srt) {
-          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(srtPath)}':charenc=UTF-8:force_style='FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=120'[captioned]`);
+        if (captionsEnabled) {
+          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:force_style='FontName=Arial,FontSize=9,Bold=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=1,Shadow=0,Alignment=2,MarginV=35'[captioned]`);
           videoLabel = '[captioned]';
         }
         args.push('-filter_complex', filters.join(';'), '-map', videoLabel);
@@ -166,6 +183,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', totalDuration.toFixed(3), '-movflags', '+faststart', output);
         await runFfmpeg(args, job, totalDuration); job.progress = 100; job.status = 'done';
       } catch (error) { job.status = 'error'; job.error = error instanceof Error ? error.message : 'Video export failed.'; }
+      finally { if (captionPath !== srtPath) await rm(captionPath, { force: true }); }
     })();
     return NextResponse.json({ jobId }, { status: 202 });
   } catch (error) {

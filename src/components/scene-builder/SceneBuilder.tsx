@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Collapse, Input, message, Modal, Popconfirm, Progress, Select } from 'antd';
+import { Button, Checkbox, Collapse, Input, message, Modal, Popconfirm, Progress, Select } from 'antd';
 import { CopyOutlined, DeleteOutlined, DownloadOutlined, FileAddOutlined, FolderOpenOutlined, PlusOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { DndContext, DragOverlay, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -15,7 +15,7 @@ import type { Project } from '@/lib/projects';
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 
 export default function SceneBuilder() {
-  const [scenes, setScenes] = useState<EditorScene[]>([{ id: 'scene-initial', image: '', startPhrase: '' }]);
+  const [scenes, setScenes] = useState<EditorScene[]>([{ id: 'scene-initial', image: '', startPhrase: '', includeCaption: true }]);
   const [transition, setTransition] = useState('cut');
   const [script, setScript] = useState('');
   const [assets, setAssets] = useState<ImageAsset[]>([]);
@@ -28,6 +28,7 @@ export default function SceneBuilder() {
   const [view, setView] = useState<'home' | 'project' | 'builder' | 'composer'>('home');
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const [burnCaptions, setBurnCaptions] = useState(true);
   const [narrationFile, setNarrationFile] = useState('');
   const [srtFile, setSrtFile] = useState('');
   const [savedJsonFile, setSavedJsonFile] = useState('');
@@ -48,7 +49,7 @@ export default function SceneBuilder() {
     let cancelled = false;
     Promise.all([fetch(`/api/projects/${project.id}/scenes`).then(r => r.json()), fetch(`/api/images?projectId=${project.id}`).then(r => r.json()), fetch(`/api/projects/${project.id}/audio?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/srt?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/mappings`).then(r => r.json())]).then(([saved, files, audio, srt, mappings]) => {
       if (cancelled) return;
-      setScenes(saved.scenes.length ? saved.scenes : [{ id: newId(), image: '', startPhrase: '' }]);
+      setScenes(saved.scenes.length ? saved.scenes : [{ id: newId(), image: '', startPhrase: '', includeCaption: true }]);
       setScript(saved.script ?? '');
       setTransition(saved.transition ?? 'cut');
       setNarrationFile(audio.filename ?? '');
@@ -161,14 +162,21 @@ export default function SceneBuilder() {
     }
     try {
       setExporting(true); setExportProgress(0);
-      const response = await fetch(`/api/projects/${project.id}/export-video`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: assets.map(asset => asset.filename), scenes }) });
+      const response = await fetch(`/api/projects/${project.id}/export-video`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: assets.map(asset => asset.filename), scenes, captions: burnCaptions }) });
       const started = await response.json();
       if (!response.ok) throw new Error(started.error ?? 'Video export failed.');
       let status: { status: string; progress: number; error?: string } = { status: 'running', progress: 0 };
+      let displayedProgress = 0;
       while (status.status === 'running') {
         await new Promise(resolve => setTimeout(resolve, 500));
         const result = await fetch(`/api/projects/${project.id}/export-video?jobId=${encodeURIComponent(started.jobId)}`);
-        status = await result.json(); setExportProgress(status.progress ?? 0);
+        status = await result.json();
+        if (status.status === 'running') {
+          displayedProgress = Math.min(99, Math.max(displayedProgress + 1, status.progress ?? 0));
+          setExportProgress(displayedProgress);
+        } else {
+          setExportProgress(status.status === 'done' ? 100 : displayedProgress);
+        }
         if (!result.ok) throw new Error(status.error ?? 'Video export failed.');
       }
       const fileResponse = await fetch(`/api/projects/${project.id}/export-video?jobId=${encodeURIComponent(started.jobId)}&download=1`);
@@ -223,7 +231,7 @@ export default function SceneBuilder() {
         {(view === 'builder' || view === 'composer') && projects.length > 0 && <div className="project-switcher"><label htmlFor="project-select">Project</label><select id="project-select" aria-label="Current project" value={project?.id ?? ''} onChange={(e) => setProject(projects.find(p => p.id === e.target.value) ?? null)}>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
         {view === 'home' && <Button className="new-project-button" onClick={() => setCreateOpen(true)}><FileAddOutlined /> New Project</Button>}
         {view === 'builder' && <Button type="primary" icon={<DownloadOutlined />} onClick={exportFile}>Export JSON</Button>}
-        {view === 'composer' && <Button type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportVideo()}>Export Video</Button>}
+    {view === 'composer' && <><Checkbox checked={burnCaptions} onChange={event => setBurnCaptions(event.target.checked)}>Burn captions</Checkbox><Button type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportVideo()}>Export Video</Button></>}
       </div>
     </header>
     <Modal title="Create a new project" open={createOpen} okText="Create project" onOk={() => void createNewProject()} onCancel={() => { setCreateOpen(false); setProjectName(''); }} okButtonProps={{ disabled: !projectName.trim() }}>
@@ -241,7 +249,7 @@ export default function SceneBuilder() {
         <section className="panel scene-panel">
           <div className="panel-header scene-header"><div><div className="panel-title">Scene editor</div><div className="panel-caption">Arrange visuals and match them to narration</div></div><div className="scene-controls"><label className="transition-label">Transition <Select size="small" value={transition} onChange={value => setTransition(value)} options={[{ value: 'cut', label: 'Cut' }, { value: 'crossfade', label: 'Crossfade' }, { value: 'dissolve', label: 'Dissolve' }, { value: 'wipeleft', label: 'Wipe left' }, { value: 'wiperight', label: 'Wipe right' }, { value: 'slideleft', label: 'Slide left' }, { value: 'slideright', label: 'Slide right' }, { value: 'circleopen', label: 'Circle reveal' }]} style={{ width: 140 }} /></label><span className="asset-count">{scenes.length} scenes</span><Button type="primary" icon={<PlusOutlined />} onClick={() => setScenes((current) => [...current, { id: newId(), image: '', startPhrase: '' }])}>Add scene</Button></div></div>
           <div className="scene-scroll"><SortableContext items={scenes.map((scene) => scene.id)} strategy={verticalListSortingStrategy}><div className="scene-stack">
-            {scenes.map((scene, index) => <SceneRow key={scene.id} scene={scene} index={index} asset={assetByFilename.get(scene.image)} onPhrase={(value) => update(scene.id, { startPhrase: value })} onDelete={() => setScenes((current) => current.filter((item) => item.id !== scene.id))} />)}
+            {scenes.map((scene, index) => <SceneRow key={scene.id} scene={scene} index={index} asset={assetByFilename.get(scene.image)} onPhrase={(value) => update(scene.id, { startPhrase: value })} onCaptionToggle={(value) => update(scene.id, { includeCaption: value })} onDelete={() => setScenes((current) => current.filter((item) => item.id !== scene.id))} />)}
           </div></SortableContext></div>
           <div className="scene-footer"><span className="footer-note">Scene order determines playback sequence</span><span className="status-line">{scenes.length} mappings</span></div>
         </section>

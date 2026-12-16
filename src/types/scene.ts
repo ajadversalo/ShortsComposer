@@ -1,6 +1,7 @@
 export interface SceneMapping {
   image: string;
   startPhrase: string;
+  includeCaption?: boolean;
 }
 
 export interface EditorScene extends SceneMapping {

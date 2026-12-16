@@ -23,7 +23,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!Array.isArray(body.scenes) || body.scenes.some((scene: unknown) => !scene || typeof scene !== 'object' || typeof (scene as Record<string, unknown>).id !== 'string' || typeof (scene as Record<string, unknown>).image !== 'string' || typeof (scene as Record<string, unknown>).startPhrase !== 'string')) return NextResponse.json({ error: 'Invalid scene mappings.' }, { status: 400 });
   saveScenes(id, body.scenes);
   const folder = path.join(project.folderPath, 'Script'); await mkdir(folder, { recursive: true });
-  const mappings = getScenes(id).map(({ image, startPhrase }) => ({ image, startPhrase }));
+  const mappings = getScenes(id).map(({ image, startPhrase, includeCaption }) => ({ image, startPhrase, ...(includeCaption === false ? { includeCaption: false } : {}) }));
   const file = path.join(folder, 'scenes.json'); await writeFile(file, JSON.stringify(mappings, null, 2), 'utf8');
   return NextResponse.json({ filename: 'scenes.json', path: file });
 }

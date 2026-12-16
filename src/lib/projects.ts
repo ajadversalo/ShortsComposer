@@ -11,12 +11,13 @@ let db: DatabaseSync | undefined;
 function database() {
   if (!db) {
     db = new DatabaseSync(dbPath);
-    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut"); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL);');
+    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut"); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1);');
     try { db.exec('ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT ""'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN narration_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN srt_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN thumbnail_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN transition TEXT NOT NULL DEFAULT "cut"'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN include_caption INTEGER NOT NULL DEFAULT 1'); } catch { /* already migrated */ }
     db.exec('PRAGMA foreign_keys = ON');
   }
   return db;
@@ -60,14 +61,14 @@ export function getProject(id: string): Project | undefined {
 }
 
 export function getScenes(projectId: string) {
-  return database().prepare('SELECT id, image, start_phrase AS startPhrase FROM scenes WHERE project_id = ? ORDER BY position').all(projectId) as { id: string; image: string; startPhrase: string }[];
+  return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => ({ ...scene as { id: string; image: string; startPhrase: string; includeCaption: number }, includeCaption: scene.includeCaption !== 0 }));
 }
 
-export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string }[]) {
+export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean }[]) {
   const databaseInstance = database();
   databaseInstance.prepare('DELETE FROM scenes WHERE project_id = ?').run(projectId);
-  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase) VALUES (?, ?, ?, ?, ?)');
-  scenes.forEach((scene, position) => insert.run(scene.id, projectId, position, scene.image, scene.startPhrase));
+  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption) VALUES (?, ?, ?, ?, ?, ?)');
+  scenes.forEach((scene, position) => insert.run(scene.id, projectId, position, scene.image, scene.startPhrase, scene.includeCaption === false ? 0 : 1));
 }
 
 export function getScript(projectId: string): string {
