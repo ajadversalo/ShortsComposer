@@ -79,6 +79,14 @@ Phrase matching ignores capitalization, punctuation, and diacritical marks. A la
 
 The exported MP4 is temporarily generated in `Exports` and downloaded by the browser. The imported MP3 and SRT remain in their project folders.
 
+## Video Composer Pro
+
+Video Composer Pro adds a **Choose Source Folder** workflow. Select a folder containing supported PNG/JPEG/WebP images and, optionally, an MP3 narration, SRT subtitles, and `scenes.json`. The app imports the images and uses `narration.mp3`, `captions.srt`, and `scenes.json` when present; when multiple audio or subtitle files are present, those named files are preferred, otherwise the first filename alphabetically is used. Folder contents are copied into the selected project, so the project remains self-contained. In browsers with the File System Access API, Pro requests read/write access and saves exported MP4s into the selected source folder. Otherwise, the browser downloads the MP4 normally. Folder access is selected again when the app is reopened.
+
+Use **Generate Scenes** in Video Composer Pro to display the current scene mappings as an ordered visual timeline. Each timeline card shows the image and start phrase from the mapping. The scene editor supports Vertical, Horizontal, and Thumbnails views; phrases are shown as thumbnail tooltips in Thumbnails view. Scene timing is applied from SRT cue matches during video export.
+
+The Home project dashboard offers Thumbnails, List, and Icons views for the project cards. Icons uses compact portrait thumbnails.
+
 ## Useful commands
 
 ```powershell
