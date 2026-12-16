@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getNarration, getProject, setNarration } from '@/lib/projects';
 export const runtime = 'nodejs';
@@ -21,7 +21,9 @@ export async function POST(request: NextRequest, { params }: Context) {
   const data = await request.formData(); const file = data.get('file');
   if (!(file instanceof File) || (!file.name.toLowerCase().endsWith('.mp3') && file.type !== 'audio/mpeg')) return NextResponse.json({ error: 'Choose a valid MP3 narration file.' }, { status: 415 });
   const folder = path.join(project.folderPath, 'Audio'); await mkdir(folder, { recursive: true });
-  const filename = 'narration.mp3';
+  const filename = file.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'narration.mp3';
+  const previous = getNarration(id);
+  if (previous && previous !== filename) await unlink(path.join(folder, previous)).catch(() => undefined);
   await writeFile(path.join(folder, filename), Buffer.from(await file.arrayBuffer()));
   setNarration(id, filename);
   return NextResponse.json({ filename });

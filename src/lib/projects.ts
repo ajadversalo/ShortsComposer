@@ -11,9 +11,10 @@ let db: DatabaseSync | undefined;
 function database() {
   if (!db) {
     db = new DatabaseSync(dbPath);
-    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut"); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL);');
+    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut"); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL);');
     try { db.exec('ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT ""'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN narration_filename TEXT'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN srt_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN thumbnail_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN transition TEXT NOT NULL DEFAULT "cut"'); } catch { /* already migrated */ }
     db.exec('PRAGMA foreign_keys = ON');
@@ -83,4 +84,12 @@ export function getNarration(projectId: string): string | null {
 
 export function setNarration(projectId: string, filename: string) {
   database().prepare('UPDATE projects SET narration_filename = ? WHERE id = ?').run(filename, projectId);
+}
+
+export function getSrt(projectId: string): string | null {
+  return (database().prepare('SELECT srt_filename FROM projects WHERE id = ?').get(projectId) as { srt_filename: string | null } | undefined)?.srt_filename ?? null;
+}
+
+export function setSrt(projectId: string, filename: string) {
+  database().prepare('UPDATE projects SET srt_filename = ? WHERE id = ?').run(filename, projectId);
 }

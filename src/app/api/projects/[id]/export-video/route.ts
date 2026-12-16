@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { access, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { getNarration, getProject, getScenes, getTransition } from '@/lib/projects';
+import { getNarration, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
 import { randomUUID } from 'node:crypto';
 
 export const runtime = 'nodejs';
@@ -24,14 +24,43 @@ function runFfmpeg(args: string[], job: ExportJob, durationSeconds: number) {
       }
     });
     child.stderr.on('data', chunk => { errorText += String(chunk); if (errorText.length > 6000) errorText = errorText.slice(-6000); });
-    child.on('error', error => reject(new Error(`Could not start FFmpeg: ${error.message}`)));
+    child.on('error', error => reject((error as NodeJS.ErrnoException).code === 'ENOENT' ? new Error('FFmpeg is not installed or is not available on PATH. Install FFmpeg and FFprobe, then restart the development server.') : new Error(`Could not start FFmpeg: ${error.message}`)));
     child.on('close', code => code === 0 ? resolve() : reject(new Error(`FFmpeg failed: ${errorText.slice(-1200)}`)));
   });
 }
 
 function normalize(text: string) { return text.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' '); }
 function parseTime(value: string) { const match = value.match(/(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/); return match ? Number(match[1])*3600+Number(match[2])*60+Number(match[3])+Number(match[4])/1000 : 0; }
+function escapeSubtitlePath(file: string) { return file.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'"); }
 function lastSrtEnd(srt: string) { const ends = [...srt.matchAll(/-->\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})/g)].map(match => parseTime(match[1])); return ends.length ? Math.max(...ends) : 0; }
+type SrtCue = { start: number; text: string };
+function srtCues(srt: string): SrtCue[] {
+  return srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
+    const lines = block.split(/\r?\n/);
+    const timeLine = lines.find(line => line.includes('-->'));
+    if (!timeLine) return [];
+    const start = parseTime(timeLine.split('-->')[0]);
+    const timeIndex = lines.indexOf(timeLine);
+    return [{ start, text: lines.slice(timeIndex + 1).join(' ') }];
+  });
+}
+function nextSrtStart(srt: string, after: number): number | undefined { return srtCues(srt).find(cue => cue.start > after)?.start; }
+function bestSrtStart(srt: string, phrase: string, after: number): number | undefined {
+  const phraseWords = new Set(normalize(phrase).split(' ').filter(word => word.length > 2 || /\d/.test(word)));
+  if (!phraseWords.size) return undefined;
+  const cues = srtCues(srt);
+  let best: { start: number; score: number } | undefined;
+  for (let startIndex = 0; startIndex < cues.length; startIndex++) {
+    if (cues[startIndex].start <= after) continue;
+    const words = new Set<string>();
+    for (let endIndex = startIndex; endIndex < Math.min(cues.length, startIndex + 4); endIndex++) {
+      normalize(cues[endIndex].text).split(' ').forEach(word => { if (word.length > 2 || /\d/.test(word)) words.add(word); });
+      const overlap = [...phraseWords].filter(word => words.has(word)).length / phraseWords.size;
+      if (!best || overlap > best.score) best = { start: cues[startIndex].start, score: overlap };
+    }
+  }
+  return best && best.score >= 0.2 ? best.start : undefined;
+}
 function cueStartForPhrase(srt: string, phrase: string): number | undefined {
   const normalizedPhrase = normalize(phrase);
   if (!normalizedPhrase) return undefined;
@@ -58,7 +87,7 @@ function probeDuration(file: string): Promise<number> {
     const child = spawn('ffprobe', ['-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',file], { windowsHide: true, stdio: ['ignore','pipe','pipe'] });
     let output = ''; let error = '';
     child.stdout.on('data', chunk => output += String(chunk)); child.stderr.on('data', chunk => error += String(chunk));
-    child.on('error', e => reject(new Error(`Could not start FFprobe: ${e.message}`)));
+    child.on('error', e => reject((e as NodeJS.ErrnoException).code === 'ENOENT' ? new Error('FFprobe is not installed or is not available on PATH. Install FFmpeg and FFprobe, then restart the development server.') : new Error(`Could not start FFprobe: ${e.message}`)));
     child.on('close', code => { const duration = Number(output.trim()); if (code === 0 && Number.isFinite(duration) && duration > 0) resolve(duration); else reject(new Error(`Could not read narration duration. ${error}`)); });
   });
 }
@@ -68,7 +97,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-    let scenes = getScenes(id).filter(scene => scene.image);
+    const body = await request.json().catch(() => ({})) as { scenes?: { id?: string; image?: string; startPhrase?: string }[] };
+    const requestedScenes = Array.isArray(body.scenes)
+      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '' }))
+      : [];
+    let scenes = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
       scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '' })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
@@ -76,13 +109,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!scenes.length) return NextResponse.json({ error: 'Import at least one image before exporting.' }, { status: 400 });
     const narration = getNarration(id);
     const transition = getTransition(id);
-    const srtPath = path.join(project.folderPath, 'SRT', 'captions.srt');
+    const srtPath = path.join(project.folderPath, 'SRT', getSrt(id) ?? 'captions.srt');
     const srt = await readFile(srtPath, 'utf8').catch(() => '');
     const audioPath = narration ? path.join(project.folderPath, 'Audio', narration) : undefined;
     const audioDuration = audioPath ? await probeDuration(audioPath).catch(() => undefined) : undefined;
     const imagePaths = scenes.map(scene => path.join(project.folderPath, 'Images', scene.image));
     await Promise.all(imagePaths.map(file => access(file)));
-    const starts = scenes.map((scene, index) => index === 0 ? 0 : srt && scene.startPhrase.trim() ? cueStartForPhrase(srt, scene.startPhrase) : index * 3);
+    const starts: (number | undefined)[] = [];
+    scenes.forEach((scene, index) => {
+      if (index === 0) { starts.push(0); return; }
+      const previous = starts[index - 1] ?? (index - 1) * 3;
+      if (!srt || !scene.startPhrase.trim()) { starts.push(index * 3); return; }
+      const exact = cueStartForPhrase(srt, scene.startPhrase);
+      const fuzzy = bestSrtStart(srt, scene.startPhrase, previous);
+      starts.push(exact !== undefined && exact > previous ? exact : fuzzy ?? nextSrtStart(srt, previous));
+    });
     const missing = scenes.map((scene, index) => srt && index > 0 && scene.startPhrase.trim() && starts[index] === undefined ? scene.startPhrase : null).filter(Boolean);
     if (missing.length) return NextResponse.json({ error: `Could not find a unique SRT match for: ${missing.join('; ')}` }, { status: 400 });
     const sceneStarts = starts as number[];
@@ -115,7 +156,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           const concatInputs = imagePaths.map((_, index) => `[v${index}]`).join('');
           filters.push(`${concatInputs}concat=n=${imagePaths.length}:v=1:a=0[outv]`);
         }
-        args.push('-filter_complex', filters.join(';'), '-map', '[outv]');
+        let videoLabel = '[outv]';
+        if (srt) {
+          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(srtPath)}':charenc=UTF-8:force_style='FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=120'[captioned]`);
+          videoLabel = '[captioned]';
+        }
+        args.push('-filter_complex', filters.join(';'), '-map', videoLabel);
         if (audioPath && audioDuration) args.push('-map', `${imagePaths.length}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', totalDuration.toFixed(3), '-movflags', '+faststart', output);
         await runFfmpeg(args, job, totalDuration); job.progress = 100; job.status = 'done';

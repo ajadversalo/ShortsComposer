@@ -1,16 +1,25 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, message, Popconfirm } from 'antd';
-import { DeleteOutlined, UploadOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, DeleteOutlined, PictureOutlined, UnorderedListOutlined, UploadOutlined } from '@ant-design/icons';
 import { useDraggable } from '@dnd-kit/core';
 import type { ImageAsset } from '@/types/scene';
 
-function Thumbnail({ asset, onDelete }: { asset: ImageAsset; onDelete: (asset: ImageAsset) => void }) {
+type LibraryView = 'thumbnails' | 'grid' | 'list' | 'icons';
+
+const viewOptions: { key: LibraryView; label: string; icon: React.ReactNode }[] = [
+  { key: 'thumbnails', label: 'Thumbnails', icon: <PictureOutlined /> },
+  { key: 'grid', label: 'Grid', icon: <AppstoreOutlined /> },
+  { key: 'list', label: 'List', icon: <UnorderedListOutlined /> },
+  { key: 'icons', label: 'Icons', icon: <span className="asset-view-icon-glyph">▦</span> },
+];
+
+function AssetCard({ asset, onDelete, view }: { asset: ImageAsset; onDelete: (asset: ImageAsset) => void; view: LibraryView }) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: `image:${asset.filename}`, data: { type: 'image', filename: asset.filename } });
-  return <div ref={setNodeRef} {...listeners} {...attributes} className="asset-card" style={{ opacity: isDragging ? .45 : 1, transform: transform ? `translate3d(${transform.x}px,${transform.y}px,0)` : undefined }} title="Drag into a scene">
+  return <div ref={setNodeRef} {...listeners} {...attributes} className={`asset-card asset-card-${view}`} style={{ opacity: isDragging ? .45 : 1, transform: transform ? `translate3d(${transform.x}px,${transform.y}px,0)` : undefined }} title="Drag into a scene">
     <img className="asset-image" src={asset.previewUrl} alt={asset.filename} draggable={false} />
-    <div className="asset-filename">{asset.filename}</div>
+    <div className="asset-filename" title={asset.filename}>{asset.filename}</div>
     <Popconfirm title="Delete this image?" description="This removes the file from this project." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => onDelete(asset)}><Button className="asset-delete" type="text" danger size="small" aria-label={`Delete ${asset.filename}`} icon={<DeleteOutlined />} onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} /></Popconfirm>
   </div>;
 }
@@ -19,7 +28,18 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId }: {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [view, setView] = useState<LibraryView>('grid');
   const [messageApi, contextHolder] = message.useMessage();
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem(`shorts-composer:image-view:${projectId}`) as LibraryView | null;
+    if (saved && viewOptions.some(option => option.key === saved)) setView(saved);
+  }, [projectId]);
+
+  function changeView(nextView: LibraryView) {
+    setView(nextView);
+    window.localStorage.setItem(`shorts-composer:image-view:${projectId}`, nextView);
+  }
 
   async function importFiles(files: FileList | File[]) {
     const valid = Array.from(files).filter((file) => /\.(png|jpe?g|webp)$/i.test(file.name));
@@ -41,6 +61,12 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId }: {
 
   return <>
     {contextHolder}
+    <div className="asset-library-toolbar">
+      <span className="asset-library-label">View</span>
+      <div className="asset-view-switcher" role="group" aria-label="Image library view">
+        {viewOptions.map(option => <button key={option.key} type="button" className={`asset-view-button ${view === option.key ? 'active' : ''}`} aria-label={option.label} aria-pressed={view === option.key} title={option.label} onClick={() => changeView(option.key)}>{option.icon}<span>{option.label}</span></button>)}
+      </div>
+    </div>
     <div className={`drop-import ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); void importFiles(event.dataTransfer.files); }}>
       <div className="drop-icon">▧</div>
       <div className="drop-title">Drop images here</div>
@@ -48,6 +74,8 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId }: {
       <Button type="default" size="small" icon={<UploadOutlined />} loading={busy} onClick={() => inputRef.current?.click()} style={{ marginTop: 13 }}>Import images</Button>
       <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(event) => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} />
     </div>
-    {assets.length ? <div className="asset-grid">{assets.map((asset) => <Thumbnail key={asset.filename} asset={asset} onDelete={onDelete} />)}</div> : <div className="empty-library">Your imported images will appear here.</div>}
+    <div className="asset-library-scroll">
+      {assets.length ? <div className={`asset-grid asset-grid-${view}`}>{assets.map((asset) => <AssetCard key={asset.filename} asset={asset} onDelete={onDelete} view={view} />)}</div> : <div className="empty-library">Your imported images will appear here.</div>}
+    </div>
   </>;
 }

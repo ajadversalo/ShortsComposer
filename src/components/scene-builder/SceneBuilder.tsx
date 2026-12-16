@@ -33,6 +33,7 @@ export default function SceneBuilder() {
   const [savedJsonFile, setSavedJsonFile] = useState('');
   const [assetsInput, setAssetsInput] = useState<HTMLInputElement | null>(null);
   const thumbnailInputs = useRef<Record<string, HTMLInputElement | null>>({});
+  const loadedProjectId = useRef<string | null>(null);
   const [messageApi, contextHolder] = message.useMessage();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
   const assetByFilename = useMemo(() => new Map(assets.map((asset) => [asset.filename, asset])), [assets]);
@@ -42,6 +43,7 @@ export default function SceneBuilder() {
 
   useEffect(() => { void fetch('/api/projects').then(r => r.json()).then((items: Project[]) => { setProjects(items); if (items.length) setProject(items[0]); }).finally(() => setLoading(false)); }, []);
   useEffect(() => {
+    loadedProjectId.current = null;
     if (!project) { setScenes([]); setAssets([]); return; }
     let cancelled = false;
     Promise.all([fetch(`/api/projects/${project.id}/scenes`).then(r => r.json()), fetch(`/api/images?projectId=${project.id}`).then(r => r.json()), fetch(`/api/projects/${project.id}/audio?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/srt?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/mappings`).then(r => r.json())]).then(([saved, files, audio, srt, mappings]) => {
@@ -53,11 +55,12 @@ export default function SceneBuilder() {
       setSrtFile(srt.filename ?? '');
       setSavedJsonFile(mappings.filename ?? '');
       setAssets((files as string[]).map(filename => ({ id: filename, filename, previewUrl: `/api/images?projectId=${encodeURIComponent(project.id)}&filename=${encodeURIComponent(filename)}` })));
+      loadedProjectId.current = project.id;
     });
     return () => { cancelled = true; };
   }, [project]);
   useEffect(() => {
-    if (!project) return;
+    if (!project || loadedProjectId.current !== project.id) return;
     const timer = setTimeout(() => { void fetch(`/api/projects/${project.id}/scenes`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scenes, script, transition }) }); }, 500);
     return () => clearTimeout(timer);
   }, [project, scenes, script, transition]);
@@ -158,7 +161,7 @@ export default function SceneBuilder() {
     }
     try {
       setExporting(true); setExportProgress(0);
-      const response = await fetch(`/api/projects/${project.id}/export-video`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: assets.map(asset => asset.filename) }) });
+      const response = await fetch(`/api/projects/${project.id}/export-video`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: assets.map(asset => asset.filename), scenes }) });
       const started = await response.json();
       if (!response.ok) throw new Error(started.error ?? 'Video export failed.');
       let status: { status: string; progress: number; error?: string } = { status: 'running', progress: 0 };
