@@ -6,13 +6,14 @@ import { getNarration, getProject, getScenes, getSrt, getTransition } from '@/li
 import { randomUUID } from 'node:crypto';
 
 export const runtime = 'nodejs';
-type ExportJob = { projectName: string; output: string; progress: number; status: 'running' | 'done' | 'error'; error?: string };
+type ExportJob = { projectName: string; output: string; progress: number; status: 'running' | 'done' | 'error'; error?: string; cancelled?: boolean; process?: ReturnType<typeof spawn> };
 const jobs: Map<string, ExportJob> = (globalThis as typeof globalThis & { videoExportJobs?: Map<string, ExportJob> }).videoExportJobs ?? new Map();
 (globalThis as typeof globalThis & { videoExportJobs?: Map<string, ExportJob> }).videoExportJobs = jobs;
 
 function runFfmpeg(args: string[], job: ExportJob, durationSeconds: number) {
   return new Promise<void>((resolve, reject) => {
     const child = spawn('ffmpeg', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    job.process = child;
     let errorText = '';
     let progressLine = '';
     child.stdout.on('data', data => {
@@ -25,7 +26,7 @@ function runFfmpeg(args: string[], job: ExportJob, durationSeconds: number) {
     });
     child.stderr.on('data', chunk => { errorText += String(chunk); if (errorText.length > 6000) errorText = errorText.slice(-6000); });
     child.on('error', error => reject((error as NodeJS.ErrnoException).code === 'ENOENT' ? new Error('FFmpeg is not installed or is not available on PATH. Install FFmpeg and FFprobe, then restart the development server.') : new Error(`Could not start FFmpeg: ${error.message}`)));
-    child.on('close', code => code === 0 ? resolve() : reject(new Error(`FFmpeg failed: ${errorText.slice(-1200)}`)));
+    child.on('close', code => { job.process = undefined; code === 0 ? resolve() : reject(new Error(`FFmpeg failed: ${errorText.slice(-1200)}`)); });
   });
 }
 
@@ -107,12 +108,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-    const body = await request.json().catch(() => ({})) as { captions?: boolean; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean }[] };
+    const body = await request.json().catch(() => ({})) as { captions?: boolean; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; motion?: { type?: string; startScale?: number; endScale?: number; focusX?: number; focusY?: number }; transition?: string; transitionDuration?: number }[] };
     const burnCaptions = body.captions !== false;
     const requestedScenes = Array.isArray(body.scenes)
-      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false }))
+      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false, motion: scene.motion, transition: scene.transition, transitionDuration: scene.transitionDuration }))
       : [];
-    let scenes = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
+    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; motion?: { type?: string; startScale?: number; endScale?: number; focusX?: number; focusY?: number }; transition?: string; transitionDuration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
       scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
@@ -141,8 +142,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (sceneStarts.some((time, index) => index > 0 && time <= sceneStarts[index-1])) return NextResponse.json({ error: 'Scene phrases must appear in order.' }, { status: 400 });
     const totalDuration = Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
     const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
-    const fadeSeconds = transition === 'cut' ? 0 : 0.5;
-    if (fadeSeconds && durations.slice(0, -1).some(length => length <= fadeSeconds)) return NextResponse.json({ error: 'Crossfade needs at least 0.5 seconds between scene start phrases.' }, { status: 400 });
+    const sceneTransitions = scenes.map((scene, index) => index === 0 ? 'cut' : scene.transition ?? transition);
+    const transitionDurations = scenes.map((scene, index) => index === 0 || sceneTransitions[index] === 'cut' ? 0 : Math.min(2, Math.max(0.05, Number(scene.transitionDuration) || 0.8)));
+    if (transitionDurations.some((duration, index) => duration > 0 && durations[index] <= duration)) return NextResponse.json({ error: 'Transition durations must be shorter than the scenes they enter.' }, { status: 400 });
     const outputDir = path.join(project.folderPath, 'Exports');
     await mkdir(outputDir, { recursive: true });
     const jobId = randomUUID();
@@ -158,15 +160,28 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     void (async () => {
       try {
         const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
-        for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? fadeSeconds : 0)).toFixed(3), '-i', imagePaths[i]);
+        for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? transitionDurations[i + 1] : 0)).toFixed(3), '-i', imagePaths[i]);
         if (audioPath && audioDuration) args.push('-i', audioPath);
-        const filters = imagePaths.map((_, index) => `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p[v${index}]`);
-        if (transition !== 'cut' && imagePaths.length > 1) {
+        const filters = imagePaths.map((_, index) => {
+          const motion = scenes[index].motion;
+          if (!motion || (motion.type !== 'zoom-in' && motion.type !== 'zoom-out')) return `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p[v${index}]`;
+          const startScale = Math.min(3, Math.max(1, Number(motion.startScale) || 1));
+          const endScale = Math.min(3, Math.max(1, Number(motion.endScale) || 1.4));
+          const focusX = Math.min(1, Math.max(0, Number(motion.focusX) || 0.5));
+          const focusY = Math.min(1, Math.max(0, Number(motion.focusY) || 0.5));
+          const frames = Math.max(2, Math.round((durations[index] + (index < imagePaths.length - 1 ? transitionDurations[index + 1] : 0)) * 30));
+          const from = motion.type === 'zoom-out' ? endScale : startScale;
+          const to = motion.type === 'zoom-out' ? startScale : endScale;
+          const progress = `(${from}+(${to}-${from})*min(n\\,${frames - 1})/${frames - 1})`;
+          return `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w='trunc(1080*${progress}/2)*2':h='trunc(1920*${progress}/2)*2':eval=frame,crop=1080:1920:x='trunc((iw-1080)*${focusX}/2)*2':y='trunc((ih-1920)*${focusY}/2)*2',setsar=1,fps=30,format=yuv420p[v${index}]`;
+        });
+        if (imagePaths.length > 1 && sceneTransitions.some(type => type !== 'cut')) {
           let previous = '[v0]';
-          const xfadeType = transition === 'crossfade' ? 'fade' : transition;
           for (let index = 1; index < imagePaths.length; index++) {
             const outputLabel = index === imagePaths.length - 1 ? '[outv]' : `[x${index}]`;
-            filters.push(`${previous}[v${index}]xfade=transition=${xfadeType}:duration=${fadeSeconds}:offset=${sceneStarts[index].toFixed(3)}${outputLabel}`);
+            const duration = transitionDurations[index] || 0.001;
+            const xfadeType = sceneTransitions[index] === 'crossfade' || sceneTransitions[index] === 'cut' ? 'fade' : sceneTransitions[index];
+            filters.push(`${previous}[v${index}]xfade=transition=${xfadeType}:duration=${duration.toFixed(3)}:offset=${sceneStarts[index].toFixed(3)}${outputLabel}`);
             previous = outputLabel;
           }
         } else {
@@ -175,20 +190,35 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
         let videoLabel = '[outv]';
         if (captionsEnabled) {
-          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:force_style='FontName=Arial,FontSize=9,Bold=0,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=1,Shadow=0,Alignment=2,MarginV=35'[captioned]`);
+          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:force_style='FontName=Arial,FontSize=30,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=0,Shadow=2,Alignment=2,MarginV=285'[captioned]`);
           videoLabel = '[captioned]';
         }
         args.push('-filter_complex', filters.join(';'), '-map', videoLabel);
         if (audioPath && audioDuration) args.push('-map', `${imagePaths.length}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', totalDuration.toFixed(3), '-movflags', '+faststart', output);
         await runFfmpeg(args, job, totalDuration); job.progress = 100; job.status = 'done';
-      } catch (error) { job.status = 'error'; job.error = error instanceof Error ? error.message : 'Video export failed.'; }
+      } catch (error) { if (!job.cancelled) { job.status = 'error'; job.error = error instanceof Error ? error.message : 'Video export failed.'; } }
       finally { if (captionPath !== srtPath) await rm(captionPath, { force: true }); }
     })();
     return NextResponse.json({ jobId }, { status: 202 });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Could not create the video.' }, { status: 500 });
   }
+}
+
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  if (!getProject(id)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
+  const jobId = request.nextUrl.searchParams.get('jobId');
+  const job = jobId ? jobs.get(jobId) : undefined;
+  if (!job) return NextResponse.json({ error: 'Export job not found.' }, { status: 404 });
+  if (job.status === 'running') {
+    job.cancelled = true;
+    job.process?.kill();
+    job.status = 'error';
+    job.error = 'Export cancelled.';
+  }
+  return NextResponse.json({ ok: true });
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {

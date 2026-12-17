@@ -11,13 +11,20 @@ let db: DatabaseSync | undefined;
 function database() {
   if (!db) {
     db = new DatabaseSync(dbPath);
-    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut"); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1);');
+    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut"); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1, motion_type TEXT NOT NULL DEFAULT "none", start_scale REAL NOT NULL DEFAULT 1, end_scale REAL NOT NULL DEFAULT 1.4, focus_x REAL NOT NULL DEFAULT 0.5, focus_y REAL NOT NULL DEFAULT 0.5, transition_type TEXT, transition_duration REAL);');
     try { db.exec('ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT ""'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN narration_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN srt_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN thumbnail_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN transition TEXT NOT NULL DEFAULT "cut"'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN include_caption INTEGER NOT NULL DEFAULT 1'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN motion_type TEXT NOT NULL DEFAULT "none"'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN start_scale REAL NOT NULL DEFAULT 1'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN end_scale REAL NOT NULL DEFAULT 1.4'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN focus_x REAL NOT NULL DEFAULT 0.5'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN focus_y REAL NOT NULL DEFAULT 0.5'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN transition_type TEXT'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN transition_duration REAL'); } catch { /* already migrated */ }
     db.exec('PRAGMA foreign_keys = ON');
   }
   return db;
@@ -61,14 +68,14 @@ export function getProject(id: string): Project | undefined {
 }
 
 export function getScenes(projectId: string) {
-  return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => ({ ...scene as { id: string; image: string; startPhrase: string; includeCaption: number }, includeCaption: scene.includeCaption !== 0 }));
+  return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption, motion_type AS motionType, start_scale AS startScale, end_scale AS endScale, focus_x AS focusX, focus_y AS focusY, transition_type AS transitionType, transition_duration AS transitionDuration FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => { const item = scene as { id: string; image: string; startPhrase: string; includeCaption: number; motionType: string; startScale: number; endScale: number; focusX: number; focusY: number; transitionType?: string; transitionDuration?: number }; return { id: item.id, image: item.image, startPhrase: item.startPhrase, includeCaption: item.includeCaption !== 0, motion: { type: item.motionType === 'zoom-in' || item.motionType === 'zoom-out' ? item.motionType : 'none', startScale: item.startScale, endScale: item.endScale, focusX: item.focusX, focusY: item.focusY }, transition: item.transitionType || undefined, transitionDuration: item.transitionDuration ?? undefined }; });
 }
 
-export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean }[]) {
+export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; motion?: { type?: string; startScale?: number; endScale?: number; focusX?: number; focusY?: number }; transition?: string; transitionDuration?: number }[]) {
   const databaseInstance = database();
   databaseInstance.prepare('DELETE FROM scenes WHERE project_id = ?').run(projectId);
-  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption) VALUES (?, ?, ?, ?, ?, ?)');
-  scenes.forEach((scene, position) => insert.run(scene.id, projectId, position, scene.image, scene.startPhrase, scene.includeCaption === false ? 0 : 1));
+  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption, motion_type, start_scale, end_scale, focus_x, focus_y, transition_type, transition_duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  scenes.forEach((scene, position) => { const motion = scene.motion ?? {}; insert.run(scene.id, projectId, position, scene.image, scene.startPhrase, scene.includeCaption === false ? 0 : 1, motion.type === 'zoom-in' || motion.type === 'zoom-out' ? motion.type : 'none', Math.min(3, Math.max(1, motion.startScale ?? 1)), Math.min(3, Math.max(1, motion.endScale ?? 1.4)), Math.min(1, Math.max(0, motion.focusX ?? 0.5)), Math.min(1, Math.max(0, motion.focusY ?? 0.5)), scene.transition ?? null, scene.transitionDuration ?? null); });
 }
 
 export function getScript(projectId: string): string {
