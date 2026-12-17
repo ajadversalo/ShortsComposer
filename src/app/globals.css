@@ -222,6 +222,9 @@ button.tool-card:hover { transform: translateY(-2px); border-color: #b9d0c0; box
 .source-folder-label { display: grid; gap: 3px; width: 100%; padding: 9px 10px; border: 1px solid #e3dcf5; border-radius: 7px; background: #faf8ff; color: var(--muted); font-size: 11px; }
 .source-folder-label strong { color: #6844bd; }
 .source-folder-label span { font-size: 10px; }
+.pro-script-input { display: grid; gap: 8px; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.pro-script-input > label { color: var(--ink); font-size: 12px; font-weight: 700; }
+.pro-script-input > .ant-btn { justify-self: end; min-width: 94px; }
 .import-file-list { display: grid; gap: 5px; margin-bottom: 12px; color: var(--muted); font-size: 10px; }
 .import-file-list div { display: flex; justify-content: space-between; gap: 8px; padding: 7px 9px; background: #f7f8f7; border-radius: 6px; }
 .import-file-list strong { color: #515a54; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }

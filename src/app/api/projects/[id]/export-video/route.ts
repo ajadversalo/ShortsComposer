@@ -55,7 +55,6 @@ function captionsForScenes(srt: string, starts: number[], scenes: { includeCapti
     return sceneIndex >= 0 && scenes[sceneIndex]?.includeCaption !== false;
   }).join('\n\n') + '\n';
 }
-function nextSrtStart(srt: string, after: number): number | undefined { return srtCues(srt).find(cue => cue.start > after)?.start; }
 function bestSrtStart(srt: string, phrase: string, after: number): number | undefined {
   const phraseWords = new Set(normalize(phrase).split(' ').filter(word => word.length > 2 || /\d/.test(word)));
   if (!phraseWords.size) return undefined;
@@ -70,7 +69,7 @@ function bestSrtStart(srt: string, phrase: string, after: number): number | unde
       if (!best || overlap > best.score) best = { start: cues[startIndex].start, score: overlap };
     }
   }
-  return best && best.score >= 0.2 ? best.start : undefined;
+  return best && best.score >= 0.5 ? best.start : undefined;
 }
 function cueStartForPhrase(srt: string, phrase: string): number | undefined {
   const normalizedPhrase = normalize(phrase);
@@ -108,21 +107,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-    const body = await request.json().catch(() => ({})) as { captions?: boolean; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; motion?: { type?: string; startScale?: number; endScale?: number; focusX?: number; focusY?: number }; transition?: string; transitionDuration?: number }[] };
+    const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean }[] };
     const burnCaptions = body.captions !== false;
     const requestedScenes = Array.isArray(body.scenes)
-      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false, motion: scene.motion, transition: scene.transition, transitionDuration: scene.transitionDuration }))
+      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false }))
       : [];
-    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; motion?: { type?: string; startScale?: number; endScale?: number; focusX?: number; focusY?: number }; transition?: string; transitionDuration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
+    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
       scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
     }
     if (!scenes.length) return NextResponse.json({ error: 'Import at least one image before exporting.' }, { status: 400 });
     const narration = getNarration(id);
-    const transition = getTransition(id);
+    const allowedTransitions = new Set(['cut', 'crossfade', 'dissolve', 'wipeleft', 'wiperight', 'slideleft', 'slideright', 'circleopen']);
+    const transition = body.transition && allowedTransitions.has(body.transition) ? body.transition : getTransition(id);
     const srtPath = path.join(project.folderPath, 'SRT', getSrt(id) ?? 'captions.srt');
     const srt = await readFile(srtPath, 'utf8').catch(() => '');
+    if (!srt && scenes.length > 1) return NextResponse.json({ error: 'An SRT file is required to time multiple scenes against the narration.' }, { status: 400 });
     const audioPath = narration ? path.join(project.folderPath, 'Audio', narration) : undefined;
     const audioDuration = audioPath ? await probeDuration(audioPath).catch(() => undefined) : undefined;
     const imagePaths = scenes.map(scene => path.join(project.folderPath, 'Images', scene.image));
@@ -130,20 +131,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const starts: (number | undefined)[] = [];
     scenes.forEach((scene, index) => {
       if (index === 0) { starts.push(0); return; }
-      const previous = starts[index - 1] ?? (index - 1) * 3;
-      if (!srt || !scene.startPhrase.trim()) { starts.push(index * 3); return; }
+      const previous = starts[index - 1] ?? 0;
+      if (!srt) { starts.push(undefined); return; }
+      if (!scene.startPhrase.trim()) { starts.push(undefined); return; }
       const exact = cueStartForPhrase(srt, scene.startPhrase);
-      const fuzzy = bestSrtStart(srt, scene.startPhrase, previous);
-      starts.push(exact !== undefined && exact > previous ? exact : fuzzy ?? nextSrtStart(srt, previous));
+      const matched = exact !== undefined ? exact : bestSrtStart(srt, scene.startPhrase, previous);
+      starts.push(matched !== undefined && matched > previous ? matched : undefined);
     });
-    const missing = scenes.map((scene, index) => srt && index > 0 && scene.startPhrase.trim() && starts[index] === undefined ? scene.startPhrase : null).filter(Boolean);
-    if (missing.length) return NextResponse.json({ error: `Could not find a unique SRT match for: ${missing.join('; ')}` }, { status: 400 });
+    const unaligned = scenes.map((scene, index) => srt && index > 0 && starts[index] === undefined ? `Scene ${index + 1}${scene.startPhrase.trim() ? ` (“${scene.startPhrase.trim()}”)` : ' (missing start phrase)'}` : null).filter(Boolean);
+    if (unaligned.length) return NextResponse.json({ error: `Could not align these scenes to the narration subtitles: ${unaligned.join('; ')}. Update their start phrases to match the SRT, then export again.` }, { status: 400 });
     const sceneStarts = starts as number[];
     if (sceneStarts.some((time, index) => index > 0 && time <= sceneStarts[index-1])) return NextResponse.json({ error: 'Scene phrases must appear in order.' }, { status: 400 });
     const totalDuration = Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
     const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
-    const sceneTransitions = scenes.map((scene, index) => index === 0 ? 'cut' : scene.transition ?? transition);
-    const transitionDurations = scenes.map((scene, index) => index === 0 || sceneTransitions[index] === 'cut' ? 0 : Math.min(2, Math.max(0.05, Number(scene.transitionDuration) || 0.8)));
+    const sceneTransitions = scenes.map((_, index) => index === 0 ? 'cut' : transition);
+    const transitionDurations = scenes.map((_, index) => index === 0 || transition === 'cut' ? 0 : 0.8);
     if (transitionDurations.some((duration, index) => duration > 0 && durations[index] <= duration)) return NextResponse.json({ error: 'Transition durations must be shorter than the scenes they enter.' }, { status: 400 });
     const outputDir = path.join(project.folderPath, 'Exports');
     await mkdir(outputDir, { recursive: true });
@@ -162,19 +164,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
         for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? transitionDurations[i + 1] : 0)).toFixed(3), '-i', imagePaths[i]);
         if (audioPath && audioDuration) args.push('-i', audioPath);
-        const filters = imagePaths.map((_, index) => {
-          const motion = scenes[index].motion;
-          if (!motion || (motion.type !== 'zoom-in' && motion.type !== 'zoom-out')) return `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p[v${index}]`;
-          const startScale = Math.min(3, Math.max(1, Number(motion.startScale) || 1));
-          const endScale = Math.min(3, Math.max(1, Number(motion.endScale) || 1.4));
-          const focusX = Math.min(1, Math.max(0, Number(motion.focusX) || 0.5));
-          const focusY = Math.min(1, Math.max(0, Number(motion.focusY) || 0.5));
-          const frames = Math.max(2, Math.round((durations[index] + (index < imagePaths.length - 1 ? transitionDurations[index + 1] : 0)) * 30));
-          const from = motion.type === 'zoom-out' ? endScale : startScale;
-          const to = motion.type === 'zoom-out' ? startScale : endScale;
-          const progress = `(${from}+(${to}-${from})*min(n\\,${frames - 1})/${frames - 1})`;
-          return `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,scale=w='trunc(1080*${progress}/2)*2':h='trunc(1920*${progress}/2)*2':eval=frame,crop=1080:1920:x='trunc((iw-1080)*${focusX}/2)*2':y='trunc((ih-1920)*${focusY}/2)*2',setsar=1,fps=30,format=yuv420p[v${index}]`;
-        });
+        const filters = imagePaths.map((_, index) => `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${index}]`);
         if (imagePaths.length > 1 && sceneTransitions.some(type => type !== 'cut')) {
           let previous = '[v0]';
           for (let index = 1; index < imagePaths.length; index++) {
@@ -190,7 +180,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
         let videoLabel = '[outv]';
         if (captionsEnabled) {
-          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:force_style='FontName=Arial,FontSize=30,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=0,Shadow=2,Alignment=2,MarginV=285'[captioned]`);
+          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:original_size=1080x1920:force_style='FontName=Arial,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginL=80,MarginR=80,MarginV=100,WrapStyle=0'[captioned]`);
           videoLabel = '[captioned]';
         }
         filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[finalv]`);
