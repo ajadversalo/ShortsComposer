@@ -193,7 +193,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:force_style='FontName=Arial,FontSize=30,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=0,Shadow=2,Alignment=2,MarginV=285'[captioned]`);
           videoLabel = '[captioned]';
         }
-        args.push('-filter_complex', filters.join(';'), '-map', videoLabel);
+        filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[finalv]`);
+        args.push('-filter_complex', filters.join(';'), '-map', '[finalv]');
         if (audioPath && audioDuration) args.push('-map', `${imagePaths.length}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', totalDuration.toFixed(3), '-movflags', '+faststart', output);
         await runFfmpeg(args, job, totalDuration); job.progress = 100; job.status = 'done';
