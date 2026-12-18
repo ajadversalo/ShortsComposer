@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { DragEvent as ReactDragEvent } from 'react';
 import { Button, Checkbox, Collapse, Input, InputNumber, message, Modal, Popconfirm, Progress, Select } from 'antd';
 import { CopyOutlined, DashboardOutlined, DeleteOutlined, DownloadOutlined, FileAddOutlined, FolderOpenOutlined, HomeOutlined, PlusOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { DndContext, DragOverlay, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
@@ -10,7 +11,7 @@ import SceneRow from './SceneRow';
 import { exportMappings, parseMappings } from '@/lib/jsonUtils';
 import { validateScenes } from '@/lib/validation';
 import type { EditorScene, ImageAsset } from '@/types/scene';
-import type { Project } from '@/lib/projects';
+import type { Project, ProjectGroup } from '@/lib/projects';
 
 const newId = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 function srtPhrases(value: string): string[] {
@@ -63,11 +64,17 @@ export default function SceneBuilder() {
   const [assets, setAssets] = useState<ImageAsset[]>([]);
   const [dragAsset, setDragAsset] = useState<ImageAsset | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [groups, setGroups] = useState<ProjectGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState('all');
+  const [manageGroupsOpen, setManageGroupsOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [groupDrafts, setGroupDrafts] = useState<Record<string, string>>({});
+  const [managerDragProjectId, setManagerDragProjectId] = useState<string | null>(null);
   const [project, setProject] = useState<Project | null>(null);
   const [projectName, setProjectName] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState<'home' | 'project' | 'builder' | 'composer' | 'composer-pro'>('home');
+  const [view, setView] = useState<'home' | 'project-manager' | 'project' | 'builder' | 'composer' | 'composer-pro'>('home');
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [burnCaptions, setBurnCaptions] = useState(true);
@@ -85,6 +92,10 @@ export default function SceneBuilder() {
   const [sourceDirectory, setSourceDirectory] = useState<FolderEntry | null>(null);
   const [generatedScenes, setGeneratedScenes] = useState<EditorScene[] | null>(null);
   const [sceneLayout, setSceneLayout] = useState<'vertical' | 'horizontal' | 'thumbnails'>('vertical');
+  const [previewVideoUrl, setPreviewVideoUrl] = useState('');
+  const [renderingPreview, setRenderingPreview] = useState(false);
+  const [previewProgress, setPreviewProgress] = useState(0);
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [homeProjectView, setHomeProjectView] = useState<'thumbnails' | 'list' | 'icons'>('thumbnails');
   const exportJobId = useRef<string | null>(null);
   const cancelRequested = useRef(false);
@@ -97,8 +108,9 @@ export default function SceneBuilder() {
   const missingOnImport = useMemo(() => [...new Set(scenes.map((scene) => scene.image).filter((filename) => filename && !assetByFilename.has(filename)))], [scenes, assetByFilename]);
   const issues = useMemo(() => validateScenes(scenes), [scenes]);
   const json = useMemo(() => exportMappings(scenes), [scenes]);
+  const visibleProjects = useMemo(() => selectedGroupId === 'all' ? projects : selectedGroupId === 'ungrouped' ? projects.filter(item => !item.groupId) : projects.filter(item => item.groupId === selectedGroupId), [projects, selectedGroupId]);
 
-  useEffect(() => { void fetch('/api/projects').then(r => r.json()).then((items: Project[]) => { setProjects(items); if (items.length) setProject(items[0]); }).finally(() => setLoading(false)); }, []);
+  useEffect(() => { void Promise.all([fetch('/api/projects').then(r => r.json()), fetch('/api/groups').then(r => r.json())]).then(([items, groupItems]: [Project[], ProjectGroup[]]) => { setProjects(items); setGroups(groupItems); if (items.length) setProject(items[0]); }).finally(() => setLoading(false)); }, []);
   useEffect(() => {
     loadedProjectId.current = null;
     setSourceFolder('');
@@ -143,6 +155,53 @@ export default function SceneBuilder() {
   async function createNewProject() {
     try { const response = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: projectName }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error); setProjects(current => [result, ...current]); setProject(result); setProjectName(''); setCreateOpen(false); }
     catch (error) { messageApi.error(error instanceof Error ? error.message : 'Could not create project.'); }
+  }
+
+  async function createGroup() {
+    try {
+      const response = await fetch('/api/groups', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: newGroupName }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? 'Could not create group.');
+      setGroups(current => [...current, result].sort((a, b) => a.name.localeCompare(b.name)));
+      setNewGroupName('');
+      messageApi.success(`Created group “${result.name}”.`);
+    } catch (error) { messageApi.error(error instanceof Error ? error.message : 'Could not create group.'); }
+  }
+
+  async function renameGroup(group: ProjectGroup) {
+    try {
+      const name = groupDrafts[group.id] ?? group.name;
+      const response = await fetch('/api/groups', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: group.id, name }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? 'Could not rename group.');
+      setGroups(current => current.map(item => item.id === group.id ? { ...item, name: name.trim() } : item).sort((a, b) => a.name.localeCompare(b.name)));
+      setGroupDrafts(current => ({ ...current, [group.id]: name.trim() }));
+    } catch (error) { messageApi.error(error instanceof Error ? error.message : 'Could not rename group.'); }
+  }
+
+  async function deleteGroup(group: ProjectGroup) {
+    const response = await fetch(`/api/groups?id=${encodeURIComponent(group.id)}`, { method: 'DELETE' });
+    const result = await response.json();
+    if (!response.ok) { messageApi.error(result.error ?? 'Could not delete group.'); return; }
+    setGroups(current => current.filter(item => item.id !== group.id));
+    setProjects(current => current.map(item => item.groupId === group.id ? { ...item, groupId: null } : item));
+    if (selectedGroupId === group.id) setSelectedGroupId('all');
+    messageApi.success(`Deleted “${group.name}”. Its projects are now ungrouped.`);
+  }
+
+  async function moveProject(item: Project, groupId: string | null) {
+    const response = await fetch(`/api/projects/${item.id}/group`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ groupId }) });
+    const result = await response.json();
+    if (!response.ok) { messageApi.error(result.error ?? 'Could not move project.'); return; }
+    setProjects(current => current.map(projectItem => projectItem.id === item.id ? { ...projectItem, groupId } : projectItem));
+  }
+
+  function handleManagerDrop(event: ReactDragEvent<HTMLElement>, groupId: string | null) {
+    event.preventDefault();
+    const projectId = event.dataTransfer.getData('text/plain');
+    const item = projects.find(candidate => candidate.id === projectId);
+    if (item) void moveProject(item, groupId);
+    setManagerDragProjectId(null);
   }
 
   async function uploadThumbnail(item: Project, file?: File) {
@@ -256,6 +315,34 @@ export default function SceneBuilder() {
     const response = await fetch(`/api/projects/${project.id}/mappings`, { method: 'DELETE' });
     if (!response.ok) { messageApi.error('Could not delete saved JSON.'); return; }
     setSavedJsonFile(''); messageApi.success('Saved JSON deleted.');
+  }
+
+  async function renderPreviewVideo() {
+    if (!project || !scenes.some(scene => scene.image)) return;
+    try {
+      setRenderingPreview(true);
+      setPreviewProgress(0);
+      const response = await fetch(`/api/projects/${project.id}/export-video`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: assets.map(asset => asset.filename), scenes, transition, captions: burnCaptions }) });
+      const started = await response.json();
+      if (!response.ok) throw new Error(started.error ?? 'Could not render preview video.');
+      let status: { status: string; progress: number; error?: string } = { status: 'running', progress: 0 };
+      while (status.status === 'running') {
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const result = await fetch(`/api/projects/${project.id}/export-video?jobId=${encodeURIComponent(started.jobId)}`);
+        status = await result.json();
+        if (!result.ok) throw new Error(status.error ?? 'Preview video rendering failed.');
+        setPreviewProgress(status.status === 'done' ? 100 : Math.min(99, status.progress ?? 0));
+      }
+      if (status.status !== 'done') throw new Error(status.error ?? 'Preview video rendering failed.');
+      const fileResponse = await fetch(`/api/projects/${project.id}/export-video?jobId=${encodeURIComponent(started.jobId)}&download=1`);
+      if (!fileResponse.ok) throw new Error('Could not load the rendered preview video.');
+      const blob = await fileResponse.blob();
+      setPreviewVideoUrl(current => { if (current) URL.revokeObjectURL(current); return URL.createObjectURL(blob); });
+    } catch (error) {
+      messageApi.error(error instanceof Error ? error.message : 'Could not render preview video.');
+    } finally {
+      setRenderingPreview(false);
+    }
   }
 
   async function exportVideo() {
@@ -426,22 +513,29 @@ export default function SceneBuilder() {
   return <main className="app-shell">
     {contextHolder}
     <header className="topbar">
-      <div className="brand"><button type="button" className="brand-mark" aria-label="Go to Home" title="Home" onClick={() => setView('home')}><HomeOutlined /></button>{view !== 'composer' && view !== 'composer-pro' && <div><div className="brand-name">{view === 'home' ? 'Home' : view === 'project' ? project?.name ?? 'Project' : view === 'builder' ? 'JSON Builder' : view === 'composer-pro' ? 'Video Composer Pro' : 'Video Composer'}</div><div className="brand-sub">Video Builder · Phase 1</div></div>}{view !== 'home' && ((view === 'builder' || view === 'composer' || view === 'composer-pro') ? <Button aria-label="Project dashboard" title="Project dashboard" icon={<DashboardOutlined />} onClick={() => setView('project')} /> : <Button onClick={() => setView('home')}>Home</Button>)}</div>
+      <div className="brand"><button type="button" className="brand-mark" aria-label="Go to Home" title="Home" onClick={() => setView('home')}><HomeOutlined /></button>{view !== 'composer' && view !== 'composer-pro' && <div><div className="brand-name">{view === 'home' ? 'Home' : view === 'project' ? project?.name ?? 'Project' : view === 'builder' ? 'JSON Builder' : view === 'project-manager' ? 'Project Manager' : 'Video Composer'}</div><div className="brand-sub">Video Builder · Phase 1</div></div>}{view !== 'home' && ((view === 'builder' || view === 'composer' || view === 'composer-pro') ? <Button aria-label="Project dashboard" title="Project dashboard" icon={<DashboardOutlined />} onClick={() => setView('project')} /> : <Button onClick={() => setView('home')}>Home</Button>)}</div>
       <div className="toolbar-actions">
         {(view === 'builder' || view === 'composer' || view === 'composer-pro') && projects.length > 0 && <div className="project-switcher"><label htmlFor="project-select">Project</label><select id="project-select" aria-label="Current project" value={project?.id ?? ''} onChange={(e) => setProject(projects.find(p => p.id === e.target.value) ?? null)}>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></div>}
         {view === 'home' && <Button className="new-project-button" onClick={() => setCreateOpen(true)}><FileAddOutlined /> New Project</Button>}
         {view === 'builder' && <Button type="primary" icon={<DownloadOutlined />} onClick={exportFile}>Export JSON</Button>}
-    {(view === 'composer' || view === 'composer-pro') && <><Checkbox checked={burnCaptions} onChange={event => setBurnCaptions(event.target.checked)}>Burn captions</Checkbox>{view === 'composer-pro' && <Button type="primary" onClick={() => void generateScenes()}>Generate Scenes</Button>}<Button type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportVideo()}>{view === 'composer-pro' ? 'Export Pro Video' : 'Export Video'}</Button></>}
+    {(view === 'composer' || view === 'composer-pro') && <><Checkbox checked={burnCaptions} onChange={event => setBurnCaptions(event.target.checked)}>Burn captions</Checkbox>{view === 'composer-pro' && <><Button onClick={() => setPreviewModalOpen(true)}>Open Preview</Button><Button type="primary" onClick={() => void generateScenes()}>Generate Scenes</Button></>}<Button type="primary" icon={<DownloadOutlined />} loading={exporting} onClick={() => void exportVideo()}>{view === 'composer-pro' ? 'Export Pro Video' : 'Export Video'}</Button></>}
       </div>
     </header>
+    <Modal title="Manage project groups" open={manageGroupsOpen} footer={null} onCancel={() => setManageGroupsOpen(false)}>
+      <div className="group-manager-create"><Input value={newGroupName} onChange={event => setNewGroupName(event.target.value)} onPressEnter={() => void createGroup()} maxLength={60} placeholder="New group name" /><Button type="primary" disabled={!newGroupName.trim()} onClick={() => void createGroup()}>Create group</Button></div>
+      <div className="group-manager-list">{groups.length ? groups.map(group => <div className="group-manager-row" key={group.id}><Input value={groupDrafts[group.id] ?? group.name} onChange={event => setGroupDrafts(current => ({ ...current, [group.id]: event.target.value }))} maxLength={60} /><Button disabled={!((groupDrafts[group.id] ?? group.name).trim()) || (groupDrafts[group.id] ?? group.name).trim() === group.name} onClick={() => void renameGroup(group)}>Save</Button><Popconfirm title={`Delete “${group.name}”? Projects in it will become ungrouped.`} okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => void deleteGroup(group)}><Button danger>Delete</Button></Popconfirm></div>) : <div className="group-manager-empty">No groups yet. Create one, then assign projects from their cards.</div>}</div>
+    </Modal>
     <Modal title="Create a new project" open={createOpen} okText="Create project" onOk={() => void createNewProject()} onCancel={() => { setCreateOpen(false); setProjectName(''); }} okButtonProps={{ disabled: !projectName.trim() }}>
       <p>Creates Images, Audio, Script, and SRT folders for this project.</p>
       <Input autoFocus value={projectName} onChange={e => setProjectName(e.target.value)} onPressEnter={() => void createNewProject()} placeholder="Project name" maxLength={80} />
     </Modal>
     <Modal title="Exporting video" open={exporting} footer={<Button onClick={() => void cancelExport()}>Cancel export</Button>} closable={false} maskClosable={false}><p>FFmpeg is encoding your video.</p><Progress percent={exportProgress} status="active" /></Modal>
+    <Modal title="Video preview" open={previewModalOpen && view === 'composer-pro'} onCancel={() => setPreviewModalOpen(false)} footer={null} width={900} centered className="pro-preview-modal">
+      <div className="rendered-preview"><div className="rendered-preview-actions"><Button type="primary" icon={<VideoCameraOutlined />} loading={renderingPreview} disabled={!scenes.some(scene => scene.image)} onClick={() => void renderPreviewVideo()}>{previewVideoUrl ? 'Render latest changes' : 'Render video preview'}</Button>{renderingPreview && <span>Rendering… {previewProgress}%</span>}</div>{previewVideoUrl ? <video className="rendered-preview-video" controls playsInline src={previewVideoUrl}>Your browser does not support video playback.</video> : <div className="rendered-preview-empty">Render a preview to watch the composed video with its scene timing, transitions, captions, and audio.</div>}</div>
+    </Modal>
 
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragEnd={onDragEnd}>
-      {loading ? <div className="project-empty">Loading projects…</div> : view === 'home' ? <section className="dashboard"><div className="dashboard-intro"><div><h1>Projects</h1><p>Open a project to continue building your video.</p></div></div><div className="home-view-switch" role="group" aria-label="Project view"><span>View</span><Button size="small" type={homeProjectView === "thumbnails" ? "primary" : "default"} aria-pressed={homeProjectView === "thumbnails"} onClick={() => setHomeProjectView("thumbnails")}>Thumbnails</Button><Button size="small" type={homeProjectView === "list" ? "primary" : "default"} aria-pressed={homeProjectView === "list"} onClick={() => setHomeProjectView("list")}>List</Button><Button size="small" type={homeProjectView === "icons" ? "primary" : "default"} aria-pressed={homeProjectView === "icons"} onClick={() => setHomeProjectView("icons")}>Icons</Button></div>{projects.length ? <div className={`project-grid project-grid-${homeProjectView}`}>{projects.map(item => <article className="project-card" key={item.id}><div className="project-card-media">{item.thumbnailFilename ? <img className="project-thumbnail" src={`/api/projects/${item.id}/thumbnail`} alt={`${item.name} thumbnail`} /> : <div className="project-card-icon"><VideoCameraOutlined /></div>}<Button className="open-project-overlay" type="primary" onClick={() => { setProject(item); setView('project'); }}>Open project</Button></div><h2>{item.name}</h2><input ref={element => { thumbnailInputs.current[item.id] = element; }} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadThumbnail(item, event.target.files?.[0]); event.target.value = ''; }} /><div className="project-card-actions"><Button onClick={() => thumbnailInputs.current[item.id]?.click()}>{item.thumbnailFilename ? 'Change thumbnail' : 'Add thumbnail'}</Button><Button icon={<FolderOpenOutlined />} onClick={() => void openProjectFolder(item)}>Open folder</Button></div></article>)}</div> : <div className="dashboard-empty"><h2>No projects yet</h2><p>Create your first project to get started.</p></div>}</section> : !project ? <section className="project-empty"><h1>Select a project</h1><Button onClick={() => setView('home')}>Back to Home</Button></section> : view === 'project' ? <section className="dashboard"><div className="dashboard-intro"><div><h1>{project.name}</h1><p>Choose a tool for this project.</p></div><span className="project-path-label">{project.folderPath}</span></div><div className="tool-grid"><button className="tool-card" onClick={() => setView('builder')}><span className="tool-icon">{`{ }`}</span><strong>JSON Builder</strong><span>Match images to narration and export scene mappings.</span><span className="tool-open">Open builder →</span></button><button className="tool-card" onClick={() => setView('composer')}><span className="tool-icon">▶</span><strong>Video Composer</strong><span>Arrange shared scenes and prepare your video project.</span><span className="tool-open">Open composer →</span></button><button className="tool-card tool-card-pro" onClick={() => setView('composer-pro')}><span className="tool-icon">✦</span><strong>Video Composer Pro</strong><span>Open the advanced composition workspace for this project.</span><span className="tool-open">Open Pro composer →</span></button></div></section> : <>{view !== 'composer-pro' && <div className="project-location">{project.folderPath}</div>}{view === 'builder' && <div className="script-panel"><Collapse items={[{ key: 'script', label: <span className="script-heading"><strong>Project script</strong><span>Saved automatically with this project</span></span>, children: <Input.TextArea value={script} onChange={event => setScript(event.target.value)} placeholder="Write or paste your project script here…" autoSize={{ minRows: 6, maxRows: 20 }} showCount /> }]} /></div>}{view === 'composer-pro' && <>{generatedScenes && <section className="generated-timeline" aria-label="Generated scene timeline"><div className="timeline-heading"><div><strong>Scene timeline</strong><span>{generatedScenes.length} scene{generatedScenes.length === 1 ? '' : 's'} in JSON order</span></div><span className="timeline-note">Scene timing is applied from the SRT during export.</span></div>{generatedScenes.length ? <div className="timeline-track">{generatedScenes.map((scene, index) => { const asset = assetByFilename.get(scene.image); return <article className="timeline-scene" key={`${scene.id}-${index}`}><div className="timeline-scene-head"><span>SCENE {String(index + 1).padStart(2, '0')}</span><span>{index === 0 ? 'START' : `+${String(index).padStart(2, '0')}`}</span></div>{asset ? <img src={asset.previewUrl} alt={scene.image} /> : <div className="timeline-missing">Image not found</div>}<strong title={scene.image || 'No image assigned'}>{scene.image || 'No image assigned'}</strong><p>{scene.startPhrase || 'No start phrase'}</p></article>; })}</div> : <div className="timeline-empty">No scene mappings found. Import a scenes.json file, then generate scenes.</div>}</section>}</>}<section className={`workspace ${view === 'composer-pro' ? 'workspace-pro' : ''}`}>
+      {loading ? <div className="project-empty">Loading projects…</div> : view === 'home' ? <section className="dashboard"><div className="dashboard-intro"><div><h1>Projects</h1><p>Open a project to continue building your video.</p></div><Button onClick={() => setView('project-manager')}>Project Manager</Button><Button onClick={() => setManageGroupsOpen(true)}>Manage Groups</Button></div><div className="group-filter" role="group" aria-label="Filter projects by group"><Button size="small" type={selectedGroupId === 'all' ? 'primary' : 'default'} onClick={() => setSelectedGroupId('all')}>All ({projects.length})</Button>{groups.map(group => <Button key={group.id} size="small" type={selectedGroupId === group.id ? 'primary' : 'default'} onClick={() => setSelectedGroupId(group.id)}>{group.name} ({projects.filter(item => item.groupId === group.id).length})</Button>)}<Button size="small" type={selectedGroupId === 'ungrouped' ? 'primary' : 'default'} onClick={() => setSelectedGroupId('ungrouped')}>Ungrouped ({projects.filter(item => !item.groupId).length})</Button></div><div className="home-view-switch" role="group" aria-label="Project view"><span>View</span><Button size="small" type={homeProjectView === "thumbnails" ? "primary" : "default"} aria-pressed={homeProjectView === "thumbnails"} onClick={() => setHomeProjectView("thumbnails")}>Thumbnails</Button><Button size="small" type={homeProjectView === "list" ? "primary" : "default"} aria-pressed={homeProjectView === "list"} onClick={() => setHomeProjectView("list")}>List</Button><Button size="small" type={homeProjectView === "icons" ? "primary" : "default"} aria-pressed={homeProjectView === "icons"} onClick={() => setHomeProjectView("icons")}>Icons</Button></div>{visibleProjects.length ? <div className={`project-grid project-grid-${homeProjectView}`}>{visibleProjects.map(item => <article className="project-card" key={item.id}><div className="project-card-media">{item.thumbnailFilename ? <img className="project-thumbnail" src={`/api/projects/${item.id}/thumbnail`} alt={`${item.name} thumbnail`} /> : <div className="project-card-icon"><VideoCameraOutlined /></div>}<Button className="open-project-overlay" type="primary" onClick={() => { setProject(item); setView('project'); }}>Open project</Button></div><h2>{item.name}</h2><input ref={element => { thumbnailInputs.current[item.id] = element; }} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadThumbnail(item, event.target.files?.[0]); event.target.value = ''; }} /><div className="project-card-actions"><Select size="small" aria-label={`Group for ${item.name}`} value={item.groupId ?? ""} onChange={value => void moveProject(item, value || null)} options={[{ value: "", label: "Ungrouped" }, ...groups.map(group => ({ value: group.id, label: group.name }))]} /><Button onClick={() => thumbnailInputs.current[item.id]?.click()}>{item.thumbnailFilename ? 'Change thumbnail' : 'Add thumbnail'}</Button><Button icon={<FolderOpenOutlined />} onClick={() => void openProjectFolder(item)}>Open folder</Button></div></article>)}</div> : <div className="dashboard-empty"><h2>{projects.length ? 'No projects in this group' : 'No projects yet'}</h2><p>{projects.length ? 'Choose another group or move a project here.' : 'Create your first project to get started.'}</p></div>}</section> : view === 'project-manager' ? <section className="project-manager-page"><div className="project-manager-header"><div><h1>Project Manager</h1><p>Drag projects between groups. Each group lists the projects assigned to it.</p></div><div><Button onClick={() => setView('home')}>Back to projects</Button><Button type="primary" onClick={() => setManageGroupsOpen(true)}>Manage Groups</Button></div></div><div className="project-manager-columns"><section className="manager-groups-pane"><h2>Groups</h2>{groups.length ? groups.map(group => { const members = projects.filter(item => item.groupId === group.id); return <article key={group.id} className={`manager-group-drop ${managerDragProjectId ? 'ready' : ''}`} onDragOver={event => event.preventDefault()} onDrop={event => handleManagerDrop(event, group.id)}><header><strong>{group.name}</strong><span>{members.length} project{members.length === 1 ? '' : 's'}</span></header>{members.length ? <div className="manager-project-list">{members.map(item => <article key={item.id} className={`manager-project-row ${managerDragProjectId === item.id ? 'dragging' : ''}`} draggable onDragStart={event => { event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; setManagerDragProjectId(item.id); }} onDragEnd={() => setManagerDragProjectId(null)}><span className="manager-drag-grip" aria-hidden="true">⠿</span><strong>{item.name}</strong><Button size="small" onClick={() => { setProject(item); setView('project'); }}>Open</Button></article>)}</div> : <div className="manager-drop-hint">Drop projects here</div>}</article>; }) : <div className="manager-drop-hint">No groups yet. Create a group to start organizing projects.</div>}</section><section className={`manager-ungrouped-pane ${managerDragProjectId ? 'ready' : ''}`} onDragOver={event => event.preventDefault()} onDrop={event => handleManagerDrop(event, null)}><h2>Ungrouped projects <span>{projects.filter(item => !item.groupId).length}</span></h2><p>Drag projects from here into a group.</p>{projects.filter(item => !item.groupId).length ? <div className="manager-project-list">{projects.filter(item => !item.groupId).map(item => <article key={item.id} className={`manager-project-row ${managerDragProjectId === item.id ? 'dragging' : ''}`} draggable onDragStart={event => { event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; setManagerDragProjectId(item.id); }} onDragEnd={() => setManagerDragProjectId(null)}><span className="manager-drag-grip" aria-hidden="true">⠿</span><strong>{item.name}</strong><Button size="small" onClick={() => { setProject(item); setView('project'); }}>Open</Button></article>)}</div> : <div className="manager-drop-hint">No ungrouped projects</div>}</section></div></section> : !project ? <section className="project-empty"><h1>Select a project</h1><Button onClick={() => setView('home')}>Back to Home</Button></section> : view === 'project' ? <section className="dashboard"><div className="dashboard-intro"><div><h1>{project.name}</h1><p>Choose a tool for this project.</p></div><span className="project-path-label">{project.folderPath}</span></div><div className="tool-grid"><button className="tool-card" onClick={() => setView('builder')}><span className="tool-icon">{`{ }`}</span><strong>JSON Builder</strong><span>Match images to narration and export scene mappings.</span><span className="tool-open">Open builder →</span></button><button className="tool-card" onClick={() => setView('composer')}><span className="tool-icon">▶</span><strong>Video Composer</strong><span>Arrange shared scenes and prepare your video project.</span><span className="tool-open">Open composer →</span></button><button className="tool-card tool-card-pro" onClick={() => setView('composer-pro')}><span className="tool-icon">✦</span><strong>Video Composer Pro</strong><span>Open the advanced composition workspace for this project.</span><span className="tool-open">Open Pro composer →</span></button></div></section> : <>{view !== 'composer-pro' && <div className="project-location">{project.folderPath}</div>}{view === 'builder' && <div className="script-panel"><Collapse items={[{ key: 'script', label: <span className="script-heading"><strong>Project script</strong><span>Saved automatically with this project</span></span>, children: <Input.TextArea value={script} onChange={event => setScript(event.target.value)} placeholder="Write or paste your project script here…" autoSize={{ minRows: 6, maxRows: 20 }} showCount /> }]} /></div>}{view === 'composer-pro' && <>{generatedScenes && <section className="generated-timeline" aria-label="Generated scene timeline"><div className="timeline-heading"><div><strong>Scene timeline</strong><span>{generatedScenes.length} scene{generatedScenes.length === 1 ? '' : 's'} in JSON order</span></div><span className="timeline-note">Scene timing is applied from the SRT during export.</span></div>{generatedScenes.length ? <div className="timeline-track">{generatedScenes.map((scene, index) => { const asset = assetByFilename.get(scene.image); return <article className="timeline-scene" key={`${scene.id}-${index}`}><div className="timeline-scene-head"><span>SCENE {String(index + 1).padStart(2, '0')}</span><span>{index === 0 ? 'START' : `+${String(index).padStart(2, '0')}`}</span></div>{asset ? <img src={asset.previewUrl} alt={scene.image} /> : <div className="timeline-missing">Image not found</div>}<strong title={scene.image || 'No image assigned'}>{scene.image || 'No image assigned'}</strong><p>{scene.startPhrase || 'No start phrase'}</p></article>; })}</div> : <div className="timeline-empty">No scene mappings found. Import a scenes.json file, then generate scenes.</div>}</section>}</>}<section className={`workspace ${view === 'composer-pro' ? 'workspace-pro' : ''}`}>
         <aside className="panel">
           <div className="library-content"><div className="import-library-actions">{view === 'composer-pro' ? <><Button type="primary" onClick={() => void chooseSourceFolder()}>Choose Source Folder</Button><span className="pro-project-path" title={project.folderPath}>{project.folderPath}</span><input ref={element => { if (element) element.setAttribute('webkitdirectory', ''); setFolderInput(element); }} hidden type="file" multiple onChange={event => { void importFolder(event.target.files); event.target.value = ''; }} /><Collapse size="small" defaultActiveKey={['script']} items={[{ key: 'script', label: 'Numbered script', children: <div className="pro-script-input"><Input.TextArea id="pro-numbered-script" value={proScriptInput} onChange={event => setProScriptInput(event.target.value)} placeholder={'Paste the numbered script here, including image filenames and narration phrases.\n\n1. **paul-castellano-01.png**\\\n   Gunfire erupted outside a Manhattan steakhouse.'} autoSize={{ minRows: 7, maxRows: 15 }} /><Button type="primary" icon={<FileAddOutlined />} onClick={parseProScript}>Parse</Button></div> }]} />{sourceFolder && <div className="source-folder-label">Source: <strong>{sourceFolder}</strong><span>{sourceDirectory ? "Exports will save here." : "Folder contents are copied into this project."}</span></div>}</> : <><Button type="primary" onClick={() => assetsInput?.click()}>Import Assets</Button><input ref={setAssetsInput} hidden type="file" multiple accept=".mp3,.srt,.json,application/json,audio/mpeg,application/x-subrip" onChange={event => { void importAssets(event.target.files); event.target.value = ''; }} /></>}</div><div className="import-file-list">{narrationFile && <div>Audio <strong>{narrationFile}</strong></div>}{srtFile && <div>Subtitles <strong>{srtFile}</strong></div>}{(savedJsonFile || importedJsonFile) && <div>Scene mappings <strong>{savedJsonFile || importedJsonFile}</strong>{importedJsonFile && !savedJsonFile && <span className="file-status">Imported</span>}{savedJsonFile && <Popconfirm title="Delete saved JSON?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => void deleteSavedJson()}><Button type="text" danger size="small" aria-label="Delete saved JSON" icon={<DeleteOutlined />} /></Popconfirm>}</div>}</div>{view === 'composer-pro' ? <Collapse size="small" defaultActiveKey={['outro']} items={[{ key: 'outro', label: 'Outro', children: <section className="pro-outro-settings"><div className="pro-outro-heading"><span>Plays after the main slides and black pause.</span></div><label className="pro-outro-field">Outro image<Select size="small" allowClear placeholder="Select an image" value={outroImage || undefined} onChange={value => setOutroImage(value ?? '')} options={assets.map(asset => ({ value: asset.filename, label: asset.filename }))} /></label><div className="pro-outro-audio"><span>Outro audio</span><div><Button size="small" icon={<FileAddOutlined />} onClick={() => outroAudioInput.current?.click()}>{outroAudioFile ? 'Replace audio' : 'Choose MP3'}</Button><input ref={outroAudioInput} hidden type="file" accept=".mp3,audio/mpeg" onChange={event => { void importOutroAudio(event.target.files?.[0]); event.target.value = ''; }} />{outroAudioFile && <strong title={outroAudioFile}>{outroAudioFile}</strong>}</div></div><div className="pro-outro-timings"><label>Black pause<InputNumber size="small" min={0} max={10} step={0.25} precision={2} value={outroGapDuration} onChange={value => setOutroGapDuration(Number(value ?? 1))} addonAfter="s" /></label><label>Outro duration<InputNumber size="small" min={0.5} max={120} step={0.5} value={outroDuration ?? undefined} placeholder="Audio length" onChange={value => setOutroDuration(value === null ? null : Number(value))} addonAfter="s" /></label></div><span className="pro-outro-help">Leave duration empty to match the audio. The image stays up until the audio finishes.</span>{(outroImage || outroAudioFile) && <Button type="text" danger size="small" onClick={() => void removeOutro()}>Remove outro</Button>}</section> }]} /> : null}<Collapse size="small" defaultActiveKey={['images']} items={[{ key: 'images', label: `Images (${assets.filter(asset => /\.(png|jpe?g|webp)$/i.test(asset.filename)).length})`, children: <ImageLibrary assets={assets} onAdded={addAssets} onDelete={asset => void deleteAsset(asset)} projectId={project.id} /> }]} /></div>
         </aside>
