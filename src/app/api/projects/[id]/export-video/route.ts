@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { getNarration, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
+import { getNarration, getOutro, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
 import { randomUUID } from 'node:crypto';
 
 export const runtime = 'nodejs';
@@ -128,6 +128,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const audioDuration = audioPath ? await probeDuration(audioPath).catch(() => undefined) : undefined;
     const imagePaths = scenes.map(scene => path.join(project.folderPath, 'Images', scene.image));
     await Promise.all(imagePaths.map(file => access(file)));
+    const outro = getOutro(id);
+    const hasOutroSettings = Boolean(outro.imageFilename || outro.audioFilename);
+    if (hasOutroSettings && (!outro.imageFilename || !outro.audioFilename)) return NextResponse.json({ error: 'Choose both an outro image and an outro MP3, or clear the unused outro setting.' }, { status: 400 });
+    const outroImagePath = hasOutroSettings ? path.join(project.folderPath, 'Images', outro.imageFilename!) : undefined;
+    const outroAudioPath = hasOutroSettings ? path.join(project.folderPath, 'Audio', outro.audioFilename!) : undefined;
+    const outroAudioDuration = outroAudioPath ? await probeDuration(outroAudioPath) : 0;
+    if (outroImagePath && outroAudioPath) await Promise.all([access(outroImagePath), access(outroAudioPath)]);
     const starts: (number | undefined)[] = [];
     scenes.forEach((scene, index) => {
       if (index === 0) { starts.push(0); return; }
@@ -143,6 +150,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const sceneStarts = starts as number[];
     if (sceneStarts.some((time, index) => index > 0 && time <= sceneStarts[index-1])) return NextResponse.json({ error: 'Scene phrases must appear in order.' }, { status: 400 });
     const totalDuration = Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
+    const outroDuration = hasOutroSettings ? Math.max(outro.duration ?? outroAudioDuration, outroAudioDuration) : 0;
+    const finalDuration = totalDuration + (hasOutroSettings ? outro.gapDuration : 0) + outroDuration;
     const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
     const sceneTransitions = scenes.map((_, index) => index === 0 ? 'cut' : transition);
     const transitionDurations = scenes.map((_, index) => index === 0 || transition === 'cut' ? 0 : 0.8);
@@ -163,7 +172,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       try {
         const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
         for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? transitionDurations[i + 1] : 0)).toFixed(3), '-i', imagePaths[i]);
-        if (audioPath && audioDuration) args.push('-i', audioPath);
+        const mainAudioIndex = audioPath && audioDuration ? imagePaths.length : undefined;
+        if (mainAudioIndex !== undefined) args.push('-i', audioPath!);
+        const outroImageIndex = hasOutroSettings ? imagePaths.length + (mainAudioIndex === undefined ? 0 : 1) : undefined;
+        if (outroImageIndex !== undefined) args.push('-loop', '1', '-framerate', '30', '-t', outroDuration.toFixed(3), '-i', outroImagePath!);
+        const outroAudioIndex = outroImageIndex === undefined ? undefined : outroImageIndex + 1;
+        if (outroAudioIndex !== undefined) args.push('-i', outroAudioPath!);
         const filters = imagePaths.map((_, index) => `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${index}]`);
         if (imagePaths.length > 1 && sceneTransitions.some(type => type !== 'cut')) {
           let previous = '[v0]';
@@ -183,11 +197,30 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:original_size=1080x1920:force_style='FontName=Arial,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginL=80,MarginR=80,MarginV=100,WrapStyle=0'[captioned]`);
           videoLabel = '[captioned]';
         }
-        filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[finalv]`);
+        if (hasOutroSettings && outroImageIndex !== undefined && outroAudioIndex !== undefined) {
+          filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[mainv]`);
+          if (outro.gapDuration > 0) filters.push(`color=c=black:s=1080x1920:r=30:d=${outro.gapDuration.toFixed(3)},format=yuv420p,setpts=PTS-STARTPTS[blackgap]`);
+          filters.push(`[${outroImageIndex}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS,trim=duration=${outroDuration.toFixed(3)}[outroclip]`);
+          const videoSegments = ['[mainv]'];
+          if (outro.gapDuration > 0) videoSegments.push('[blackgap]');
+          videoSegments.push('[outroclip]');
+          filters.push(`${videoSegments.join('')}concat=n=${videoSegments.length}:v=1:a=0[finalv]`);
+          if (mainAudioIndex !== undefined) filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
+          else filters.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[mainaudio]`);
+          if (outro.gapDuration > 0) filters.push(`anullsrc=r=48000:cl=stereo:d=${outro.gapDuration.toFixed(3)}[silence]`);
+          filters.push(`[${outroAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${outroDuration.toFixed(3)},asetpts=PTS-STARTPTS[outroaudio]`);
+          const audioSegments = ['[mainaudio]'];
+          if (outro.gapDuration > 0) audioSegments.push('[silence]');
+          audioSegments.push('[outroaudio]');
+          filters.push(`${audioSegments.join('')}concat=n=${audioSegments.length}:v=0:a=1[finalaudio]`);
+        } else {
+          filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[finalv]`);
+        }
         args.push('-filter_complex', filters.join(';'), '-map', '[finalv]');
-        if (audioPath && audioDuration) args.push('-map', `${imagePaths.length}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
-        args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', totalDuration.toFixed(3), '-movflags', '+faststart', output);
-        await runFfmpeg(args, job, totalDuration); job.progress = 100; job.status = 'done';
+        if (hasOutroSettings) args.push('-map', '[finalaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
+        else if (mainAudioIndex !== undefined) args.push('-map', `${mainAudioIndex}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
+        args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', finalDuration.toFixed(3), '-movflags', '+faststart', output);
+        await runFfmpeg(args, job, finalDuration); job.progress = 100; job.status = 'done';
       } catch (error) { if (!job.cancelled) { job.status = 'error'; job.error = error instanceof Error ? error.message : 'Video export failed.'; } }
       finally { if (captionPath !== srtPath) await rm(captionPath, { force: true }); }
     })();

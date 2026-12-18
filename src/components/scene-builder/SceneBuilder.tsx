@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Checkbox, Collapse, Input, message, Modal, Popconfirm, Progress, Select } from 'antd';
+import { Button, Checkbox, Collapse, Input, InputNumber, message, Modal, Popconfirm, Progress, Select } from 'antd';
 import { CopyOutlined, DeleteOutlined, DownloadOutlined, FileAddOutlined, FolderOpenOutlined, PlusOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { DndContext, DragOverlay, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, horizontalListSortingStrategy, rectSortingStrategy, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -72,6 +72,10 @@ export default function SceneBuilder() {
   const [exportProgress, setExportProgress] = useState(0);
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [narrationFile, setNarrationFile] = useState('');
+  const [outroImage, setOutroImage] = useState('');
+  const [outroAudioFile, setOutroAudioFile] = useState('');
+  const [outroGapDuration, setOutroGapDuration] = useState(1);
+  const [outroDuration, setOutroDuration] = useState<number | null>(null);
   const [srtFile, setSrtFile] = useState('');
   const [savedJsonFile, setSavedJsonFile] = useState('');
   const [importedJsonFile, setImportedJsonFile] = useState('');
@@ -85,6 +89,7 @@ export default function SceneBuilder() {
   const exportJobId = useRef<string | null>(null);
   const cancelRequested = useRef(false);
   const thumbnailInputs = useRef<Record<string, HTMLInputElement | null>>({});
+  const outroAudioInput = useRef<HTMLInputElement>(null);
   const loadedProjectId = useRef<string | null>(null);
   const [messageApi, contextHolder] = message.useMessage();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
@@ -101,14 +106,22 @@ export default function SceneBuilder() {
     setGeneratedScenes(null);
     setImportedJsonFile('');
     setProScriptInput('');
+    setOutroImage('');
+    setOutroAudioFile('');
+    setOutroGapDuration(1);
+    setOutroDuration(null);
     if (!project) { setScenes([]); setAssets([]); return; }
     let cancelled = false;
-    Promise.all([fetch(`/api/projects/${project.id}/scenes`).then(r => r.json()), fetch(`/api/images?projectId=${project.id}`).then(r => r.json()), fetch(`/api/projects/${project.id}/audio?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/srt?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/mappings`).then(r => r.json())]).then(([saved, files, audio, srt, mappings]) => {
+    Promise.all([fetch(`/api/projects/${project.id}/scenes`).then(r => r.json()), fetch(`/api/images?projectId=${project.id}`).then(r => r.json()), fetch(`/api/projects/${project.id}/audio?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/srt?info=1`).then(r => r.json()), fetch(`/api/projects/${project.id}/mappings`).then(r => r.json()), fetch(`/api/projects/${project.id}/outro`).then(r => r.json())]).then(([saved, files, audio, srt, mappings, outro]) => {
       if (cancelled) return;
       setScenes(saved.scenes.length ? saved.scenes : [{ id: newId(), image: '', startPhrase: '', includeCaption: true }]);
       setScript(saved.script ?? '');
       setTransition(saved.transition ?? 'cut');
       setNarrationFile(audio.filename ?? '');
+      setOutroImage(outro.imageFilename ?? '');
+      setOutroAudioFile(outro.audioFilename ?? '');
+      setOutroGapDuration(Number(outro.gapDuration ?? 1));
+      setOutroDuration(outro.duration === null || outro.duration === undefined ? null : Number(outro.duration));
       setSrtFile(srt.filename ?? '');
       setSavedJsonFile(mappings.filename ?? '');
       setAssets((files as string[]).map(filename => ({ id: filename, filename, previewUrl: `/api/images?projectId=${encodeURIComponent(project.id)}&filename=${encodeURIComponent(filename)}` })));
@@ -121,6 +134,11 @@ export default function SceneBuilder() {
     const timer = setTimeout(() => { void fetch(`/api/projects/${project.id}/scenes`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scenes, script, transition }) }); }, 500);
     return () => clearTimeout(timer);
   }, [project, scenes, script, transition]);
+  useEffect(() => {
+    if (!project || loadedProjectId.current !== project.id) return;
+    const timer = setTimeout(() => { void fetch(`/api/projects/${project.id}/outro`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ imageFilename: outroImage || null, gapDuration: outroGapDuration, duration: outroDuration }) }); }, 450);
+    return () => clearTimeout(timer);
+  }, [project, outroImage, outroGapDuration, outroDuration]);
 
   async function createNewProject() {
     try { const response = await fetch('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: projectName }) }); const result = await response.json(); if (!response.ok) throw new Error(result.error); setProjects(current => [result, ...current]); setProject(result); setProjectName(''); setCreateOpen(false); }
@@ -322,6 +340,23 @@ export default function SceneBuilder() {
     setNarrationFile(result.filename); messageApi.success('Narration MP3 saved to this project.');
   }
 
+  async function importOutroAudio(file?: File) {
+    if (!project || !file) return;
+    const body = new FormData(); body.append('file', file);
+    const response = await fetch(`/api/projects/${project.id}/outro`, { method: 'POST', body });
+    const result = await response.json();
+    if (!response.ok) { messageApi.error(result.error ?? 'Outro audio upload failed.'); return; }
+    setOutroAudioFile(result.audioFilename);
+    messageApi.success('Outro audio saved separately from the narration.');
+  }
+
+  async function removeOutro() {
+    if (!project) return;
+    const response = await fetch(`/api/projects/${project.id}/outro`, { method: 'DELETE' });
+    if (!response.ok) { messageApi.error('Could not clear the outro settings.'); return; }
+    setOutroImage(''); setOutroAudioFile(''); setOutroGapDuration(1); setOutroDuration(null);
+  }
+
   async function importSrt(file?: File) {
     if (!project || !file) return;
     const body = new FormData(); body.append('file', file);
@@ -350,7 +385,13 @@ export default function SceneBuilder() {
 
   async function importFolder(files: FileList | File[] | null, selectedFolderName?: string) {
     if (!files?.length) return;
-    const selected = Array.from(files);
+    // The webkitdirectory fallback returns nested files too. Keep only files
+    // whose relative path is root/filename; native picker Files have no path.
+    const selected = Array.from(files).filter(file => {
+      const relativePath = file.webkitRelativePath;
+      return !relativePath || relativePath.split(/[\\/]/).filter(Boolean).length <= 2;
+    });
+    if (!selected.length) { messageApi.warning('No files were found directly in this folder.'); return; }
     const folderName = selectedFolderName || selected[0].webkitRelativePath?.split('/')[0] || 'Selected folder';
     const supported = selected.filter(file => /\.(png|jpe?g|webp|mp3|srt|json)$/i.test(file.name));
     if (!supported.length) { messageApi.warning('No supported images, MP3, SRT, or scenes.json files were found in this folder.'); return; }
@@ -370,14 +411,11 @@ export default function SceneBuilder() {
       setSourceDirectory(directory);
       setSourceFolder(directory.name);
       const files: File[] = [];
-      async function collect(folder: FolderEntry) {
-        if (!folder.values) return;
-        for await (const entry of folder.values()) {
-          if (entry.kind === 'directory') await collect(entry);
-          else if (entry.getFile) files.push(await entry.getFile());
+      if (directory.values) {
+        for await (const entry of directory.values()) {
+          if (entry.kind === 'file' && entry.getFile) files.push(await entry.getFile());
         }
       }
-      await collect(directory);
       await importFolder(files, directory.name);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -405,7 +443,7 @@ export default function SceneBuilder() {
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragStart={onDragStart} onDragEnd={onDragEnd}>
       {loading ? <div className="project-empty">Loading projects…</div> : view === 'home' ? <section className="dashboard"><div className="dashboard-intro"><div><h1>Projects</h1><p>Open a project to continue building your video.</p></div></div><div className="home-view-switch" role="group" aria-label="Project view"><span>View</span><Button size="small" type={homeProjectView === "thumbnails" ? "primary" : "default"} aria-pressed={homeProjectView === "thumbnails"} onClick={() => setHomeProjectView("thumbnails")}>Thumbnails</Button><Button size="small" type={homeProjectView === "list" ? "primary" : "default"} aria-pressed={homeProjectView === "list"} onClick={() => setHomeProjectView("list")}>List</Button><Button size="small" type={homeProjectView === "icons" ? "primary" : "default"} aria-pressed={homeProjectView === "icons"} onClick={() => setHomeProjectView("icons")}>Icons</Button></div>{projects.length ? <div className={`project-grid project-grid-${homeProjectView}`}>{projects.map(item => <article className="project-card" key={item.id}><div className="project-card-media">{item.thumbnailFilename ? <img className="project-thumbnail" src={`/api/projects/${item.id}/thumbnail`} alt={`${item.name} thumbnail`} /> : <div className="project-card-icon"><VideoCameraOutlined /></div>}<Button className="open-project-overlay" type="primary" onClick={() => { setProject(item); setView('project'); }}>Open project</Button></div><h2>{item.name}</h2><input ref={element => { thumbnailInputs.current[item.id] = element; }} hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={event => { void uploadThumbnail(item, event.target.files?.[0]); event.target.value = ''; }} /><div className="project-card-actions"><Button onClick={() => thumbnailInputs.current[item.id]?.click()}>{item.thumbnailFilename ? 'Change thumbnail' : 'Add thumbnail'}</Button><Button icon={<FolderOpenOutlined />} onClick={() => void openProjectFolder(item)}>Open folder</Button></div></article>)}</div> : <div className="dashboard-empty"><h2>No projects yet</h2><p>Create your first project to get started.</p></div>}</section> : !project ? <section className="project-empty"><h1>Select a project</h1><Button onClick={() => setView('home')}>Back to Home</Button></section> : view === 'project' ? <section className="dashboard"><div className="dashboard-intro"><div><h1>{project.name}</h1><p>Choose a tool for this project.</p></div><span className="project-path-label">{project.folderPath}</span></div><div className="tool-grid"><button className="tool-card" onClick={() => setView('builder')}><span className="tool-icon">{`{ }`}</span><strong>JSON Builder</strong><span>Match images to narration and export scene mappings.</span><span className="tool-open">Open builder →</span></button><button className="tool-card" onClick={() => setView('composer')}><span className="tool-icon">▶</span><strong>Video Composer</strong><span>Arrange shared scenes and prepare your video project.</span><span className="tool-open">Open composer →</span></button><button className="tool-card tool-card-pro" onClick={() => setView('composer-pro')}><span className="tool-icon">✦</span><strong>Video Composer Pro</strong><span>Open the advanced composition workspace for this project.</span><span className="tool-open">Open Pro composer →</span></button></div></section> : <><div className="project-location">{project.folderPath}</div>{view === 'builder' && <div className="script-panel"><Collapse items={[{ key: 'script', label: <span className="script-heading"><strong>Project script</strong><span>Saved automatically with this project</span></span>, children: <Input.TextArea value={script} onChange={event => setScript(event.target.value)} placeholder="Write or paste your project script here…" autoSize={{ minRows: 6, maxRows: 20 }} showCount /> }]} /></div>}{view === 'composer-pro' && <><div className="pro-intro"><div><span className="pro-eyebrow">PRO WORKSPACE</span><strong>Video Composer Pro</strong><span>Advanced composition using this project’s shared scenes and media.</span><Button type="primary" onClick={() => void generateScenes()}>Generate Scenes</Button></div></div>{generatedScenes && <section className="generated-timeline" aria-label="Generated scene timeline"><div className="timeline-heading"><div><strong>Scene timeline</strong><span>{generatedScenes.length} scene{generatedScenes.length === 1 ? '' : 's'} in JSON order</span></div><span className="timeline-note">Scene timing is applied from the SRT during export.</span></div>{generatedScenes.length ? <div className="timeline-track">{generatedScenes.map((scene, index) => { const asset = assetByFilename.get(scene.image); return <article className="timeline-scene" key={`${scene.id}-${index}`}><div className="timeline-scene-head"><span>SCENE {String(index + 1).padStart(2, '0')}</span><span>{index === 0 ? 'START' : `+${String(index).padStart(2, '0')}`}</span></div>{asset ? <img src={asset.previewUrl} alt={scene.image} /> : <div className="timeline-missing">Image not found</div>}<strong title={scene.image || 'No image assigned'}>{scene.image || 'No image assigned'}</strong><p>{scene.startPhrase || 'No start phrase'}</p></article>; })}</div> : <div className="timeline-empty">No scene mappings found. Import a scenes.json file, then generate scenes.</div>}</section>}</>}<section className={`workspace ${view === 'composer-pro' ? 'workspace-pro' : ''}`}>
         <aside className="panel">
-          <div className="library-content"><div className="import-library-actions">{view === 'composer-pro' ? <><Button type="primary" onClick={() => void chooseSourceFolder()}>Choose Source Folder</Button><input ref={element => { if (element) element.setAttribute('webkitdirectory', ''); setFolderInput(element); }} hidden type="file" multiple onChange={event => { void importFolder(event.target.files); event.target.value = ''; }} /><div className="pro-script-input"><label htmlFor="pro-numbered-script">Numbered script</label><Input.TextArea id="pro-numbered-script" value={proScriptInput} onChange={event => setProScriptInput(event.target.value)} placeholder={'Paste the numbered script here, including image filenames and narration phrases.\n\n1. **paul-castellano-01.png**\\\n   Gunfire erupted outside a Manhattan steakhouse.'} autoSize={{ minRows: 7, maxRows: 15 }} /><Button type="primary" icon={<FileAddOutlined />} onClick={parseProScript}>Parse</Button></div>{sourceFolder && <div className="source-folder-label">Source: <strong>{sourceFolder}</strong><span>{sourceDirectory ? "Exports will save here." : "Folder contents are copied into this project."}</span></div>}</> : <><Button type="primary" onClick={() => assetsInput?.click()}>Import Assets</Button><input ref={setAssetsInput} hidden type="file" multiple accept=".mp3,.srt,.json,application/json,audio/mpeg,application/x-subrip" onChange={event => { void importAssets(event.target.files); event.target.value = ''; }} /></>}</div><div className="import-file-list">{narrationFile && <div>Audio <strong>{narrationFile}</strong></div>}{srtFile && <div>Subtitles <strong>{srtFile}</strong></div>}{(savedJsonFile || importedJsonFile) && <div>Scene mappings <strong>{savedJsonFile || importedJsonFile}</strong>{importedJsonFile && !savedJsonFile && <span className="file-status">Imported</span>}{savedJsonFile && <Popconfirm title="Delete saved JSON?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => void deleteSavedJson()}><Button type="text" danger size="small" aria-label="Delete saved JSON" icon={<DeleteOutlined />} /></Popconfirm>}</div>}</div><ImageLibrary assets={assets} onAdded={addAssets} onDelete={asset => void deleteAsset(asset)} projectId={project.id} /></div>
+          <div className="library-content"><div className="import-library-actions">{view === 'composer-pro' ? <><Button type="primary" onClick={() => void chooseSourceFolder()}>Choose Source Folder</Button><input ref={element => { if (element) element.setAttribute('webkitdirectory', ''); setFolderInput(element); }} hidden type="file" multiple onChange={event => { void importFolder(event.target.files); event.target.value = ''; }} /><Collapse size="small" items={[{ key: 'script', label: 'Numbered script', children: <div className="pro-script-input"><Input.TextArea id="pro-numbered-script" value={proScriptInput} onChange={event => setProScriptInput(event.target.value)} placeholder={'Paste the numbered script here, including image filenames and narration phrases.\n\n1. **paul-castellano-01.png**\\\n   Gunfire erupted outside a Manhattan steakhouse.'} autoSize={{ minRows: 7, maxRows: 15 }} /><Button type="primary" icon={<FileAddOutlined />} onClick={parseProScript}>Parse</Button></div> }]} />{sourceFolder && <div className="source-folder-label">Source: <strong>{sourceFolder}</strong><span>{sourceDirectory ? "Exports will save here." : "Folder contents are copied into this project."}</span></div>}</> : <><Button type="primary" onClick={() => assetsInput?.click()}>Import Assets</Button><input ref={setAssetsInput} hidden type="file" multiple accept=".mp3,.srt,.json,application/json,audio/mpeg,application/x-subrip" onChange={event => { void importAssets(event.target.files); event.target.value = ''; }} /></>}</div><div className="import-file-list">{narrationFile && <div>Audio <strong>{narrationFile}</strong></div>}{srtFile && <div>Subtitles <strong>{srtFile}</strong></div>}{(savedJsonFile || importedJsonFile) && <div>Scene mappings <strong>{savedJsonFile || importedJsonFile}</strong>{importedJsonFile && !savedJsonFile && <span className="file-status">Imported</span>}{savedJsonFile && <Popconfirm title="Delete saved JSON?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => void deleteSavedJson()}><Button type="text" danger size="small" aria-label="Delete saved JSON" icon={<DeleteOutlined />} /></Popconfirm>}</div>}</div>{view === 'composer-pro' ? <Collapse size="small" items={[{ key: 'outro', label: 'Outro', children: <section className="pro-outro-settings"><div className="pro-outro-heading"><span>Plays after the main slides and black pause.</span></div><label className="pro-outro-field">Outro image<Select size="small" allowClear placeholder="Select an image" value={outroImage || undefined} onChange={value => setOutroImage(value ?? '')} options={assets.map(asset => ({ value: asset.filename, label: asset.filename }))} /></label><div className="pro-outro-audio"><span>Outro audio</span><div><Button size="small" icon={<FileAddOutlined />} onClick={() => outroAudioInput.current?.click()}>{outroAudioFile ? 'Replace audio' : 'Choose MP3'}</Button><input ref={outroAudioInput} hidden type="file" accept=".mp3,audio/mpeg" onChange={event => { void importOutroAudio(event.target.files?.[0]); event.target.value = ''; }} />{outroAudioFile && <strong title={outroAudioFile}>{outroAudioFile}</strong>}</div></div><div className="pro-outro-timings"><label>Black pause<InputNumber size="small" min={0} max={10} step={0.25} precision={2} value={outroGapDuration} onChange={value => setOutroGapDuration(Number(value ?? 1))} addonAfter="s" /></label><label>Outro duration<InputNumber size="small" min={0.5} max={120} step={0.5} value={outroDuration ?? undefined} placeholder="Audio length" onChange={value => setOutroDuration(value === null ? null : Number(value))} addonAfter="s" /></label></div><span className="pro-outro-help">Leave duration empty to match the audio. The image stays up until the audio finishes.</span>{(outroImage || outroAudioFile) && <Button type="text" danger size="small" onClick={() => void removeOutro()}>Remove outro</Button>}</section> }]} /> : null}<Collapse size="small" items={[{ key: 'images', label: `Images (${assets.filter(asset => /\.(png|jpe?g|webp)$/i.test(asset.filename)).length})`, children: <ImageLibrary assets={assets} onAdded={addAssets} onDelete={asset => void deleteAsset(asset)} projectId={project.id} /> }]} /></div>
         </aside>
 
         <section className="panel scene-panel">

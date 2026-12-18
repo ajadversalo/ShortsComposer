@@ -11,12 +11,16 @@ let db: DatabaseSync | undefined;
 function database() {
   if (!db) {
     db = new DatabaseSync(dbPath);
-    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut"); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1, motion_type TEXT NOT NULL DEFAULT "none", start_scale REAL NOT NULL DEFAULT 1, end_scale REAL NOT NULL DEFAULT 1.4, focus_x REAL NOT NULL DEFAULT 0.5, focus_y REAL NOT NULL DEFAULT 0.5, transition_type TEXT, transition_duration REAL);');
+    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut", outro_image_filename TEXT, outro_audio_filename TEXT, outro_gap_duration REAL NOT NULL DEFAULT 1, outro_duration REAL); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1, motion_type TEXT NOT NULL DEFAULT "none", start_scale REAL NOT NULL DEFAULT 1, end_scale REAL NOT NULL DEFAULT 1.4, focus_x REAL NOT NULL DEFAULT 0.5, focus_y REAL NOT NULL DEFAULT 0.5, transition_type TEXT, transition_duration REAL);');
     try { db.exec('ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT ""'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN narration_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN srt_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN thumbnail_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN transition TEXT NOT NULL DEFAULT "cut"'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN outro_image_filename TEXT'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN outro_audio_filename TEXT'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN outro_gap_duration REAL NOT NULL DEFAULT 1'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN outro_duration REAL'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN include_caption INTEGER NOT NULL DEFAULT 1'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN motion_type TEXT NOT NULL DEFAULT "none"'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN start_scale REAL NOT NULL DEFAULT 1'); } catch { /* already migrated */ }
@@ -96,6 +100,15 @@ export function setNarration(projectId: string, filename: string) {
 
 export function getSrt(projectId: string): string | null {
   return (database().prepare('SELECT srt_filename FROM projects WHERE id = ?').get(projectId) as { srt_filename: string | null } | undefined)?.srt_filename ?? null;
+}
+
+export type ProjectOutro = { imageFilename: string | null; audioFilename: string | null; gapDuration: number; duration: number | null };
+export function getOutro(projectId: string): ProjectOutro {
+  const row = database().prepare('SELECT outro_image_filename AS imageFilename, outro_audio_filename AS audioFilename, outro_gap_duration AS gapDuration, outro_duration AS duration FROM projects WHERE id = ?').get(projectId) as ProjectOutro | undefined;
+  return row ?? { imageFilename: null, audioFilename: null, gapDuration: 1, duration: null };
+}
+export function setOutro(projectId: string, outro: ProjectOutro) {
+  database().prepare('UPDATE projects SET outro_image_filename = ?, outro_audio_filename = ?, outro_gap_duration = ?, outro_duration = ? WHERE id = ?').run(outro.imageFilename, outro.audioFilename, outro.gapDuration, outro.duration, projectId);
 }
 
 export function setSrt(projectId: string, filename: string) {
