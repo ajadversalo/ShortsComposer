@@ -194,7 +194,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
         let videoLabel = '[outv]';
         if (captionsEnabled) {
-          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:original_size=1080x1920:force_style='FontName=Arial,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginL=80,MarginR=80,MarginV=100,WrapStyle=0'[captioned]`);
+          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:original_size=1080x1920:force_style='FontName=Arial,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=1,Shadow=0,Alignment=2,MarginL=80,MarginR=80,MarginV=100,WrapStyle=0'[captioned]`);
           videoLabel = '[captioned]';
         }
         if (hasOutroSettings && outroImageIndex !== undefined && outroAudioIndex !== undefined) {

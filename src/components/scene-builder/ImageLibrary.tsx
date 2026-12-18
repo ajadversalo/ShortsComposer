@@ -24,7 +24,7 @@ function AssetCard({ asset, onDelete, view }: { asset: ImageAsset; onDelete: (as
   </div>;
 }
 
-export default function ImageLibrary({ assets, onAdded, onDelete, projectId }: { assets: ImageAsset[]; onAdded: (assets: ImageAsset[]) => void; onDelete: (asset: ImageAsset) => void; projectId: string }) {
+export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hideImport = false }: { assets: ImageAsset[]; onAdded: (assets: ImageAsset[]) => void; onDelete: (asset: ImageAsset) => void; projectId: string; hideImport?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -67,13 +67,13 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId }: {
         {viewOptions.map(option => <button key={option.key} type="button" className={`asset-view-button ${view === option.key ? 'active' : ''}`} aria-label={option.label} aria-pressed={view === option.key} title={option.label} onClick={() => changeView(option.key)}>{option.icon}<span>{option.label}</span></button>)}
       </div>
     </div>
-    <div className={`drop-import ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); void importFiles(event.dataTransfer.files); }}>
+    {!hideImport && <div className={`drop-import ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); void importFiles(event.dataTransfer.files); }}>
       <div className="drop-icon">▧</div>
       <div className="drop-title">Drop images here</div>
       <div className="drop-help">PNG, JPG or WebP · Or browse your files</div>
       <Button type="default" size="small" icon={<UploadOutlined />} loading={busy} onClick={() => inputRef.current?.click()} style={{ marginTop: 13 }}>Import images</Button>
       <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(event) => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} />
-    </div>
+    </div>}
     <div className="asset-library-scroll">
       {assets.length ? <div className={`asset-grid asset-grid-${view}`}>{assets.map((asset) => <AssetCard key={asset.filename} asset={asset} onDelete={onDelete} view={view} />)}</div> : <div className="empty-library">Your imported images will appear here.</div>}
     </div>

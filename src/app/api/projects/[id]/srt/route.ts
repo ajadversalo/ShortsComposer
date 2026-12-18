@@ -1,15 +1,33 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getProject, getSrt, setSrt } from '@/lib/projects';
 export const runtime = 'nodejs';
 type Context = { params: Promise<{ id: string }> };
+
+async function findSrtFile(folder: string, projectId: string): Promise<string | null> {
+  let names: string[];
+  try {
+    names = (await readdir(folder, { withFileTypes: true }))
+      .filter(entry => entry.isFile() && path.extname(entry.name).toLowerCase() === '.srt')
+      .map(entry => entry.name);
+  } catch { return null; }
+  const remembered = getSrt(projectId);
+  const filename = names.find(name => name === remembered)
+    ?? names.find(name => name.toLowerCase() === 'captions.srt')
+    ?? names.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))[0];
+  if (filename && filename !== remembered) setSrt(projectId, filename);
+  return filename ?? null;
+}
+
 export async function GET(request: NextRequest, { params }: Context) {
   const { id } = await params; const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
-  const filename = getSrt(id) ?? 'captions.srt';
-  const file = path.join(project.folderPath, 'SRT', filename);
-  if (request.nextUrl.searchParams.get('info') === '1') { try { await readFile(file); return NextResponse.json({ filename }); } catch { return NextResponse.json({ filename: null }); } }
+  const folder = path.join(project.folderPath, 'SRT');
+  const filename = await findSrtFile(folder, id);
+  if (request.nextUrl.searchParams.get('info') === '1') return NextResponse.json({ filename });
+  if (!filename) return NextResponse.json({ error: 'No SRT file has been imported.' }, { status: 404 });
+  const file = path.join(folder, filename);
   try { return new NextResponse(await readFile(file), { headers: { 'Content-Type': 'text/plain; charset=utf-8' } }); }
   catch { return NextResponse.json({ error: 'No SRT file has been imported.' }, { status: 404 }); }
 }

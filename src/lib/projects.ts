@@ -102,6 +102,11 @@ export function getProject(id: string): Project | undefined {
   return database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt FROM projects WHERE id = ?').get(id) as Project | undefined;
 }
 
+export function deleteProjectRecord(id: string): boolean {
+  const result = database().prepare('DELETE FROM projects WHERE id = ?').run(id);
+  return result.changes > 0;
+}
+
 export function getScenes(projectId: string) {
   return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => { const item = scene as { id: string; image: string; startPhrase: string; includeCaption: number }; return { id: item.id, image: item.image, startPhrase: item.startPhrase, includeCaption: item.includeCaption !== 0 }; });
 }
