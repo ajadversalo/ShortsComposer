@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 export type Project = { id: string; name: string; folderPath: string; createdAt: string; thumbnailFilename?: string | null; groupId?: string | null };
-export type ProjectGroup = { id: string; name: string };
+export type ProjectGroup = { id: string; name: string; thumbnailFilename?: string | null };
 const root = path.join(process.cwd(), 'Projects');
 const dbPath = path.join(process.cwd(), 'data', 'projects.sqlite');
 let db: DatabaseSync | undefined;
@@ -16,6 +16,7 @@ function database() {
     db = new DatabaseSync(dbPath);
     db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut", outro_image_filename TEXT, outro_audio_filename TEXT, outro_gap_duration REAL NOT NULL DEFAULT 1, outro_duration REAL); CREATE TABLE IF NOT EXISTS project_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1, motion_type TEXT NOT NULL DEFAULT "none", start_scale REAL NOT NULL DEFAULT 1, end_scale REAL NOT NULL DEFAULT 1.4, focus_x REAL NOT NULL DEFAULT 0.5, focus_y REAL NOT NULL DEFAULT 0.5, transition_type TEXT, transition_duration REAL);');
     try { db.exec("ALTER TABLE projects ADD COLUMN group_id TEXT REFERENCES project_groups(id) ON DELETE SET NULL"); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE project_groups ADD COLUMN thumbnail_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT ""'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN narration_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN srt_filename TEXT'); } catch { /* already migrated */ }
@@ -44,7 +45,7 @@ export async function listProjects(): Promise<Project[]> {
 }
 
 export function listProjectGroups(): ProjectGroup[] {
-  return database().prepare('SELECT id, name FROM project_groups ORDER BY name COLLATE NOCASE').all() as unknown as ProjectGroup[];
+  return database().prepare('SELECT id, name, thumbnail_filename AS thumbnailFilename FROM project_groups ORDER BY name COLLATE NOCASE').all() as unknown as ProjectGroup[];
 }
 export function createProjectGroup(input: string): ProjectGroup {
   const name = input.trim();
@@ -62,6 +63,13 @@ export function renameProjectGroup(id: string, input: string) {
 export function deleteProjectGroup(id: string) {
   const result = database().prepare('DELETE FROM project_groups WHERE id = ?').run(id);
   if (!result.changes) throw new Error('Group not found.');
+}
+export function setProjectGroupThumbnail(id: string, filename: string) {
+  const result = database().prepare('UPDATE project_groups SET thumbnail_filename = ? WHERE id = ?').run(filename, id);
+  if (!result.changes) throw new Error('Category not found.');
+}
+export function getProjectGroupThumbnail(id: string): string | null {
+  return (database().prepare('SELECT thumbnail_filename AS filename FROM project_groups WHERE id = ?').get(id) as { filename: string | null } | undefined)?.filename ?? null;
 }
 export function assignProjectToGroup(projectId: string, groupId: string | null) {
   const databaseInstance = database();
