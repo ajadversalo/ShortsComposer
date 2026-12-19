@@ -28,7 +28,7 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hid
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [view, setView] = useState<LibraryView>('grid');
+  const [view, setView] = useState<LibraryView>('icons');
   const [messageApi, contextHolder] = message.useMessage();
 
   useEffect(() => {
