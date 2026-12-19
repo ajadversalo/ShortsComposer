@@ -280,10 +280,27 @@ export default function SceneBuilder() {
 
   function update(id: string, change: Partial<EditorScene>) { setScenes((current) => current.map((scene) => scene.id === id ? { ...scene, ...change } : scene)); }
   async function generateScenes() {
-    const mappedScenes = scenes.filter(scene => scene.image || scene.startPhrase);
-    let nextScenes = mappedScenes.length
-      ? mappedScenes
-      : assets.map(asset => ({ id: newId(), image: asset.filename, startPhrase: '', includeCaption: true }));
+    let mappedScenes = scenes.filter(scene => scene.image || scene.startPhrase);
+    let nextScenes: EditorScene[];
+    let source: 'numbered script' | 'current mappings' | 'imported images';
+
+    if (proScriptInput.trim()) {
+      try {
+        const parsed = parseNumberedScript(proScriptInput);
+        nextScenes = parsed.map(scene => ({ ...scene, id: newId(), includeCaption: true }));
+        mappedScenes = nextScenes;
+        source = 'numbered script';
+      } catch (error) {
+        messageApi.error(error instanceof Error ? error.message : 'Could not parse the numbered script.');
+        return;
+      }
+    } else if (mappedScenes.length) {
+      nextScenes = mappedScenes;
+      source = 'current mappings';
+    } else {
+      nextScenes = assets.map(asset => ({ id: newId(), image: asset.filename, startPhrase: '', includeCaption: true }));
+      source = 'imported images';
+    }
     if (!nextScenes.length) { messageApi.warning('Import images or a scenes.json mapping before generating scenes.'); return; }
     if (srtFile) {
       const response = await fetch(`/api/projects/${project?.id}/srt`);
@@ -294,7 +311,7 @@ export default function SceneBuilder() {
     }
     setScenes(nextScenes);
     setGeneratedScenes(nextScenes);
-    messageApi.success(`Populated ${nextScenes.length} scene${nextScenes.length === 1 ? '' : 's'} from ${mappedScenes.length ? 'the current mappings' : 'the imported images'}.`);
+    messageApi.success(`Populated ${nextScenes.length} scene${nextScenes.length === 1 ? '' : 's'} from ${source}.`);
   }
   function addAssets(added: ImageAsset[]) { setAssets((current) => [...new Map([...current, ...added].map((asset) => [asset.filename, asset])).values()].sort((a, b) => a.filename.localeCompare(b.filename, undefined, { numeric: true, sensitivity: 'base' }))); }
   async function deleteAsset(asset: ImageAsset) {
