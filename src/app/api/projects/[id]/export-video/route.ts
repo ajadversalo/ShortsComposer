@@ -33,6 +33,33 @@ function runFfmpeg(args: string[], job: ExportJob, durationSeconds: number) {
 function normalize(text: string) { return text.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' '); }
 function parseTime(value: string) { const match = value.match(/(\d{2}):(\d{2}):(\d{2})[,.](\d{3})/); return match ? Number(match[1])*3600+Number(match[2])*60+Number(match[3])+Number(match[4])/1000 : 0; }
 function escapeSubtitlePath(file: string) { return file.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'"); }
+function assColor(value: string | undefined, fallback: string) {
+  const hex = (value ?? fallback).replace('#', '').match(/^[0-9a-f]{6}$/i)?.[0] ?? fallback.replace('#', '');
+  return `&H00${hex.slice(4, 6)}${hex.slice(2, 4)}${hex.slice(0, 2)}`.toUpperCase();
+}
+function assTime(seconds: number) {
+  const safe = Math.max(0, seconds);
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const wholeSeconds = Math.floor(safe % 60);
+  const centiseconds = Math.floor((safe - Math.floor(safe)) * 100);
+  return `${hours}:${String(minutes).padStart(2, '0')}:${String(wholeSeconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}`;
+}
+function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number }) {
+  const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,${style.font},${style.size},${assColor(style.color, '#FFFFFF')},${assColor(style.color, '#FFFFFF')},${assColor(style.outlineColor, '#000000')},&H80000000,${style.bold ? -1 : 0},0,0,0,100,100,0,0,1,${style.outlineWidth},${style.shadow},${style.alignment},80,80,${style.marginV},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
+  const events = srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
+    const lines = block.split(/\r?\n/);
+    const timeLine = lines.find(line => line.includes('-->'));
+    if (!timeLine) return [];
+    const [startValue, endValue] = timeLine.split('-->').map(value => value.trim());
+    const textIndex = lines.indexOf(timeLine) + 1;
+    const text = lines.slice(textIndex).join('\\N').replace(/[{}]/g, '');
+    if (!text.trim()) return [];
+    const positionTag = style.positionY === undefined ? '' : `{\\pos(540,${Math.round((style.positionY / 100) * 1920)})}`;
+    return [`Dialogue: 0,${assTime(parseTime(startValue))},${assTime(parseTime(endValue))},Default,,0,0,0,,${positionTag}${text}`];
+  });
+  return `${header}\n${events.join('\n')}\n`;
+}
 function lastSrtEnd(srt: string) { const ends = [...srt.matchAll(/-->\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})/g)].map(match => parseTime(match[1])); return ends.length ? Math.max(...ends) : 0; }
 type SrtCue = { start: number; text: string };
 function srtCues(srt: string): SrtCue[] {
@@ -117,8 +144,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-    const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean }[] };
+    const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean } };
     const burnCaptions = body.captions !== false;
+    const subtitleStyle = body.subtitleStyle ?? {};
+    const subtitlePosition = ({ bottom: 2, middle: 5, top: 8 } as Record<string, number>)[subtitleStyle.position ?? 'bottom'] ?? 2;
+    const subtitleFont = ['Arial', 'Arial Black', 'Bahnschrift', 'Calibri', 'Cambria', 'Consolas', 'Courier New', 'Georgia', 'Impact', 'Segoe UI', 'Segoe UI Semibold', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'].includes(subtitleStyle.font ?? '') ? subtitleStyle.font : 'Arial';
+    // Scale the UI size for a readable 1080x1920 short-form video caption.
+    const subtitleSize = Math.min(160, Math.max(24, (Number(subtitleStyle.size) || 20) * 4));
+    const subtitleOutlineWidth = Math.min(8, Math.max(0, Number(subtitleStyle.outlineWidth) || 1));
+    const subtitleShadow = Math.min(8, Math.max(0, Number(subtitleStyle.shadow) || 0));
+    const subtitlePositionY = Number.isFinite(Number(subtitleStyle.positionY)) ? Math.min(100, Math.max(0, Number(subtitleStyle.positionY))) : undefined;
+    // Keep the caption inside the 9:16 frame while still allowing fluid vertical movement.
+    const subtitleMarginV = subtitlePositionY === undefined ? 100 : Math.min(500, Math.max(100, Math.round(((100 - subtitlePositionY) / 100) * 500)));
     const requestedScenes = Array.isArray(body.scenes)
       ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false }))
       : [];
@@ -178,9 +215,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const output = path.join(outputDir, `video-${jobId}.mp4`);
     const captionsEnabled = burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
     let captionPath = srtPath;
-    if (captionsEnabled && scenes.some(scene => scene.includeCaption === false)) {
-      captionPath = path.join(outputDir, `captions-${jobId}.srt`);
-      await writeFile(captionPath, captionsForScenes(srt, sceneStarts, scenes), 'utf8');
+    if (captionsEnabled) {
+      captionPath = path.join(outputDir, `captions-${jobId}.ass`);
+      const captionText = scenes.some(scene => scene.includeCaption === false) ? captionsForScenes(srt, sceneStarts, scenes) : srt;
+      await writeFile(captionPath, srtToAss(captionText, {
+        font: subtitleFont ?? 'Arial',
+        size: subtitleSize,
+        bold: subtitleStyle.bold !== false,
+        color: subtitleStyle.color ?? '#FFFFFF',
+        outlineColor: subtitleStyle.outlineColor ?? '#000000',
+        outlineWidth: subtitleOutlineWidth,
+        shadow: subtitleShadow,
+        alignment: subtitlePositionY === undefined ? subtitlePosition : 5,
+        marginV: subtitleMarginV,
+        positionY: subtitlePositionY,
+      }), 'utf8');
     }
     const job: ExportJob = { projectName: project.name, output, progress: 0, status: 'running' };
     jobs.set(jobId, job);
@@ -212,7 +261,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
         let videoLabel = '[outv]';
         if (captionsEnabled) {
-          filters.push(`[outv]subtitles=filename='${escapeSubtitlePath(captionPath)}':charenc=UTF-8:original_size=1080x1920:force_style='FontName=Arial,FontSize=12,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H80000000,BorderStyle=1,Outline=1,Shadow=0,Alignment=2,MarginL=80,MarginR=80,MarginV=100,WrapStyle=0'[captioned]`);
+          filters.push(`[outv]ass=filename='${escapeSubtitlePath(captionPath)}'[captioned]`);
           videoLabel = '[captioned]';
         }
         if (hasOutroVideo && outroVideoIndex !== undefined) {
