@@ -9,13 +9,13 @@ export const runtime = 'nodejs';
 type Context = { params: Promise<{ id: string }> };
 type ScriptBlock = { text: string };
 
-function runWhisper(audioPath: string): Promise<{ language?: string; duration?: number; segments: TranscriptSegment[] }> {
+function runWhisper(audioPath: string, prompt: string): Promise<{ language?: string; duration?: number; segments: TranscriptSegment[] }> {
   // Prefer the normal Python command. On Windows, `py` may exist without a
   // registered interpreter even when `python` is correctly installed.
   const python = process.env.WHISPER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const script = path.join(process.cwd(), 'scripts', 'transcribe.py');
   return new Promise((resolve, reject) => {
-    const child = spawn(python, [script, audioPath], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(python, [script, audioPath, prompt], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk.toString(); });
@@ -81,14 +81,16 @@ export async function POST(request: Request, { params }: Context) {
   try { await access(audioPath); } catch { return NextResponse.json({ error: 'The narration MP3 is missing.' }, { status: 404 }); }
 
   try {
-    const transcript = await runWhisper(audioPath);
+    const scenes = getScenes(id).filter(scene => scene.image);
+    const transcript = await runWhisper(audioPath, scenes.map(scene => scene.startPhrase.trim()).filter(Boolean).join(' '));
     const srtFolder = path.join(project.folderPath, 'SRT');
     const scriptFolder = path.join(project.folderPath, 'Script');
     await Promise.all([mkdir(srtFolder, { recursive: true }), mkdir(scriptFolder, { recursive: true })]);
-    const scenes = getScenes(id).filter(scene => scene.image);
     const timing = createTimingJson(scenes, transcript.segments, transcript.duration || transcript.segments.at(-1)?.end || 0);
     const unmatchedScenes = timing.flatMap((item, index) => item.start === null ? [index + 1] : []);
     if (unmatchedScenes.length) return NextResponse.json({ error: `Whisper could not locate the start of scene ${unmatchedScenes[0]} in the audio. No caption or timing files were changed.` }, { status: 422 });
+    const compressedScene = timing.findIndex((item, index) => index > 0 && item.start !== null && timing[index - 1].start !== null && item.start - timing[index - 1].start! < 0.25);
+    if (compressedScene >= 0) return NextResponse.json({ error: `Whisper placed scene ${compressedScene + 1} less than a quarter-second after the previous scene. No caption or timing files were changed; check the narration and scene phrases.` }, { status: 422 });
     const body = await request.json().catch(() => ({})) as { script?: unknown };
     const scriptBlocks = typeof body.script === 'string' ? parseScript(body.script) : [];
     if (typeof body.script === 'string' && body.script.trim() && scriptBlocks.length !== scenes.length) return NextResponse.json({ error: `The numbered script has ${scriptBlocks.length} scenes, but the project has ${scenes.length}. No caption or timing files were changed.` }, { status: 422 });

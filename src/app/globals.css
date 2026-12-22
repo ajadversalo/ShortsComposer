@@ -166,6 +166,11 @@ button, textarea { font: inherit; }
 .scene-scroll-horizontal .scene-row.music-mode > .delete-button { grid-column: 4; grid-row: 1; }
 .timing-mode-control { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 24px; background: #f5f8f5; border-bottom: 1px solid #e3eae3; }
 .timing-mode-control > span { color: #607165; font-size: 12px; }
+.music-settings-modal { display: grid; gap: 18px; }
+.music-settings-modal p { margin: 0; color: #607165; }
+.music-settings-modal label { display: grid; gap: 8px; font-weight: 600; }
+.music-settings-modal .ant-input-number { width: 140px; }
+.music-settings-modal .ant-slider { margin: 4px 8px 0; }
 .music-project .generated-timeline .timeline-note { font-size: 0; }
 .music-project .generated-timeline .timeline-note::after { content: 'Scene timing uses manual durations.'; font-size: 12px; }
 .music-project .generated-timeline .timeline-scene p, .music-project .generated-timeline .ant-checkbox-wrapper { display: none; }

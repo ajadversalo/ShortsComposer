@@ -39,6 +39,9 @@ function database() {
     try { db.exec("ALTER TABLE projects ADD COLUMN timing_mode TEXT NOT NULL DEFAULT 'narration'"); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN duration REAL NOT NULL DEFAULT 3'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN music_filename TEXT'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN music_original_filename TEXT'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN music_start REAL NOT NULL DEFAULT 0'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN music_volume REAL NOT NULL DEFAULT 0.18'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN subtitle_style_json TEXT'); } catch { /* already migrated */ }
     db.exec('PRAGMA foreign_keys = ON');
   }
@@ -97,6 +100,19 @@ export function getMusic(id: string): string | null {
 }
 export function setMusic(id: string, filename: string | null) {
   database().prepare('UPDATE projects SET music_filename = ? WHERE id = ?').run(filename, id);
+}
+export function getMusicDisplayName(id: string): string | null {
+  return (database().prepare('SELECT COALESCE(music_original_filename, music_filename) AS filename FROM projects WHERE id = ?').get(id) as { filename: string | null } | undefined)?.filename ?? null;
+}
+export function setMusicDisplayName(id: string, filename: string | null) {
+  database().prepare('UPDATE projects SET music_original_filename = ? WHERE id = ?').run(filename, id);
+}
+export function getMusicSettings(id: string): { start: number; volume: number } {
+  const row = database().prepare('SELECT music_start AS start, music_volume AS volume FROM projects WHERE id = ?').get(id) as { start?: number; volume?: number } | undefined;
+  return { start: Number.isFinite(row?.start) ? Math.max(0, row!.start!) : 0, volume: Number.isFinite(row?.volume) ? Math.min(1, Math.max(0, row!.volume!)) : 0.18 };
+}
+export function setMusicSettings(id: string, start: number, volume: number) {
+  database().prepare('UPDATE projects SET music_start = ?, music_volume = ? WHERE id = ?').run(Math.max(0, start), Math.min(1, Math.max(0, volume)), id);
 }
 export function setTimingMode(id: string, mode: TimingMode) {
   database().prepare('UPDATE projects SET timing_mode = ? WHERE id = ?').run(mode, id);

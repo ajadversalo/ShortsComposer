@@ -1,4 +1,5 @@
-export type TranscriptSegment = { start: number; end: number; text: string };
+export type TranscriptWord = { start: number; end: number; word: string };
+export type TranscriptSegment = { start: number; end: number; text: string; words?: TranscriptWord[] };
 
 function normalize(value: string): string {
   return value.toLocaleLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
@@ -18,20 +19,48 @@ function editDistance(left: string, right: string): number {
 }
 
 function wordsMatch(left: string, right: string): boolean {
-  if (left === right || left.length >= 4 && (right.includes(left) || left.includes(right))) return true;
+  if (left === right || left.length >= 4 && (right.includes(left) || right.length >= 4 && left.includes(right))) return true;
   const longer = Math.max(left.length, right.length);
   return longer >= 5 && editDistance(left, right) <= Math.max(1, Math.floor(longer * 0.3));
 }
 
 function openingWordsMatch(left: string, right: string): boolean {
   if (wordsMatch(left, right)) return true;
-  if (left.length >= 3 && right.includes(left)) return true;
-  return left.length >= 3 && right.length >= 2 && editDistance(left, right) === 1;
+  if (left.length >= 3 && (right.startsWith(left) || right.endsWith(left) && right.length - left.length <= 2)) return true;
+  if (left.length >= 3 && right.length >= 2 && editDistance(left, right) === 1) return true;
+  if (left.length >= 7 && right.length >= 5 && left.slice(0, 2) === right.slice(0, 2) && editDistance(left, right) <= 3) return true;
+  return left.length >= 4 && right.length >= 3 && left.slice(0, 2) === right.slice(0, 2) && editDistance(left, right) <= 2;
 }
 
 function fuzzyStart(segments: TranscriptSegment[], phrase: string, after: number): number | null {
   const phraseWords = normalize(phrase).split(' ').filter(word => word.length > 2 || /\d/.test(word)).slice(0, 6);
   if (!phraseWords.length) return null;
+  const timedWords = segments.flatMap(segment => segment.words ?? []).flatMap(word =>
+    normalize(word.word).split(' ').filter(Boolean).map(text => ({ text, start: word.start })),
+  );
+  if (timedWords.length) {
+    let best: { start: number; score: number } | undefined;
+    for (let index = 0; index < timedWords.length; index++) {
+      if (timedWords[index].start <= after + 0.01) continue;
+      const window = timedWords.slice(index, index + 16).map(word => word.text);
+      if (!openingWordsMatch(phraseWords[0], window[0] ?? '')) continue;
+      // A common word such as "ang" may appear shortly before the actual
+      // phrase. Its next opening word must be nearby, not a sentence later.
+      if (phraseWords.length > 1 && !window.slice(1, 4).some(candidate => openingWordsMatch(phraseWords[1], candidate))) continue;
+      let cursor = 0;
+      let ordered = 1;
+      cursor = 1;
+      for (const word of phraseWords.slice(1)) {
+        const found = window.findIndex((candidate, wordIndex) => wordIndex >= cursor && wordsMatch(word, candidate));
+        if (found >= 0) { ordered++; cursor = found + 1; }
+      }
+      const opening = phraseWords.slice(1, Math.min(3, phraseWords.length));
+      const openingScore = (1 + opening.filter((word, phraseIndex) => window.slice(1, 8).some(candidate => openingWordsMatch(word, candidate))).length) / (opening.length + 1);
+      const score = openingScore * 0.55 + (ordered / phraseWords.length) * 0.45;
+      if (!best || score > best.score) best = { start: timedWords[index].start, score };
+    }
+    return best && best.score >= 0.55 ? best.start : null;
+  }
   let best: { start: number; score: number } | undefined;
   for (let index = 0; index < segments.length; index++) {
     if (segments[index].start <= after + 0.01) continue;
