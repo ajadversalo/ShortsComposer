@@ -1,21 +1,22 @@
 'use client';
 
-import { Button, Checkbox, Input } from 'antd';
+import { Button, Checkbox, Input, InputNumber } from 'antd';
 import { DeleteOutlined, HolderOutlined } from '@ant-design/icons';
 import { useDroppable } from '@dnd-kit/core';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { EditorScene, ImageAsset } from '@/types/scene';
 
-export default function SceneRow({ scene, index, asset, onPhrase, onCaptionToggle, onDelete, thumbnailMode }: { scene: EditorScene; index: number; asset?: ImageAsset; onPhrase: (value: string) => void; onCaptionToggle: (value: boolean) => void; onDelete: () => void; thumbnailMode?: 'thumbnails' }) {
+export default function SceneRow({ scene, index, asset, onPhrase, onCaptionToggle, onDuration, onDelete, thumbnailMode, timingMode = 'narration' }: { scene: EditorScene; index: number; asset?: ImageAsset; onPhrase: (value: string) => void; onCaptionToggle: (value: boolean) => void; onDuration?: (value: number) => void; onDelete: () => void; thumbnailMode?: 'thumbnails'; timingMode?: 'narration' | 'music' }) {
   const { setNodeRef: setDropRef, isOver } = useDroppable({ id: `drop:${scene.id}`, data: { type: 'image-target', sceneId: scene.id } });
   const { attributes, listeners, setNodeRef, transform, transition: sortTransition, isDragging } = useSortable({ id: scene.id, data: { type: 'scene', sceneId: scene.id } });
   if (thumbnailMode) return <article ref={setNodeRef} className={`scene-thumb-card scene-thumb-card-${thumbnailMode} ${isDragging ? 'sorting' : ''}`} style={{ transform: CSS.Transform.toString(transform), transition: sortTransition }} title={scene.startPhrase || 'No start phrase'}>
     <div className="scene-thumb-toolbar"><span>{String(index + 1).padStart(2, '0')}</span><button type="button" className="drag-handle" {...attributes} {...listeners} title="Drag to reorder scene"><HolderOutlined /></button><Button type="text" size="small" aria-label={`Delete scene ${index + 1}`} icon={<DeleteOutlined />} onClick={onDelete} /></div>
     <div ref={setDropRef} className={`scene-thumb-image ${isOver ? 'over' : ''}`} title={scene.startPhrase || 'No start phrase'}>{asset ? <img src={asset.previewUrl} alt={asset.filename} draggable={false} /> : <span>Drop image</span>}</div>
     <div className="scene-thumb-name" title={scene.image || 'No image assigned'}>{scene.image || 'No image assigned'}</div>
+    {timingMode === 'music' && <label>Duration <InputNumber size="small" min={1} max={120} step={0.5} value={scene.duration ?? 3} onChange={value => { if (value !== null) onDuration?.(value); }} addonAfter="s" aria-label={`Scene ${index + 1} duration in seconds`} /></label>}
   </article>;
-  return <div ref={setNodeRef} className={`scene-row ${isDragging ? 'sorting' : ''}`} style={{ transform: CSS.Transform.toString(transform), transition: sortTransition }}>
+  return <div ref={setNodeRef} className={`scene-row ${isDragging ? 'sorting' : ''} ${timingMode === 'music' ? 'music-mode' : ''}`} style={{ transform: CSS.Transform.toString(transform), transition: sortTransition }}>
     <div className="scene-index">{String(index + 1).padStart(2, '0')}</div>
     <div className="drag-handle" {...attributes} {...listeners} title="Reorder scene"><HolderOutlined /></div>
     <div ref={setDropRef} className={`image-zone ${asset ? 'has-image' : ''} ${isOver ? 'over' : ''}`}>
@@ -24,5 +25,6 @@ export default function SceneRow({ scene, index, asset, onPhrase, onCaptionToggl
     </div>
     <div className="narration-wrap"><label className="narration-label">Narration phrase</label><Input.TextArea className="narration-input" value={scene.startPhrase} onChange={(event) => onPhrase(event.target.value)} placeholder="Enter the opening phrase for this scene…" /><Checkbox checked={scene.includeCaption !== false} onChange={(event) => onCaptionToggle(event.target.checked)}>Include caption</Checkbox></div>
     <Button className="delete-button" type="text" aria-label={`Delete scene ${index + 1}`} icon={<DeleteOutlined />} onClick={onDelete} />
+    {timingMode === 'music' && <label>Duration <InputNumber min={1} max={120} step={0.5} value={scene.duration ?? 3} onChange={value => { if (value !== null) onDuration?.(value); }} addonAfter="s" aria-label={`Scene ${index + 1} duration in seconds`} /></label>}
   </div>;
 }

@@ -24,14 +24,17 @@ function AssetCard({ asset, onDelete, view }: { asset: ImageAsset; onDelete: (as
   </div>;
 }
 
-export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hideImport = false }: { assets: ImageAsset[]; onAdded: (assets: ImageAsset[]) => void; onDelete: (asset: ImageAsset) => void; projectId: string; hideImport?: boolean }) {
+export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hideImport = false }: { assets: ImageAsset[]; onAdded: (assets: ImageAsset[], projectId: string) => void; onDelete: (asset: ImageAsset) => void; projectId: string; hideImport?: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<LibraryView>('icons');
+  const [hiddenFilenames, setHiddenFilenames] = useState<Set<string>>(() => new Set());
   const [messageApi, contextHolder] = message.useMessage();
+  const visibleAssets = assets.filter(asset => !hiddenFilenames.has(asset.filename));
 
   useEffect(() => {
+    setHiddenFilenames(new Set());
     const saved = window.localStorage.getItem(`shorts-composer:image-view:${projectId}`) as LibraryView | null;
     if (saved && viewOptions.some(option => option.key === saved)) setView(saved);
   }, [projectId]);
@@ -53,7 +56,12 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hid
         if (!response.ok) throw new Error(result.error ?? 'Image import failed.');
         return { id: result.filename, filename: result.filename, previewUrl: result.previewUrl } as ImageAsset;
       }));
-      onAdded(added);
+      setHiddenFilenames(current => {
+        const next = new Set(current);
+        added.forEach(asset => next.delete(asset.filename));
+        return next;
+      });
+      onAdded(added, projectId);
       messageApi.success(`${added.length} image${added.length === 1 ? '' : 's'} imported.`);
     } catch (error) { messageApi.error(error instanceof Error ? error.message : 'Image import failed.'); }
     finally { setBusy(false); }
@@ -66,6 +74,7 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hid
       <div className="asset-view-switcher" role="group" aria-label="Image library view">
         {viewOptions.map(option => <button key={option.key} type="button" className={`asset-view-button ${view === option.key ? 'active' : ''}`} aria-label={option.label} aria-pressed={view === option.key} title={option.label} onClick={() => changeView(option.key)}>{option.icon}<span>{option.label}</span></button>)}
       </div>
+      {hiddenFilenames.size > 0 ? <Button size="small" onClick={() => setHiddenFilenames(new Set())}>Show all images</Button> : <Button size="small" title="Hide images from this list only; no files are deleted" disabled={!assets.length} onClick={() => setHiddenFilenames(new Set(assets.map(asset => asset.filename)))}>Clear images</Button>}
     </div>
     {!hideImport && <div className={`drop-import ${dragging ? 'dragging' : ''}`} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(event) => { event.preventDefault(); setDragging(false); void importFiles(event.dataTransfer.files); }}>
       <div className="drop-icon">▧</div>
@@ -75,7 +84,7 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hid
       <input ref={inputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(event) => { if (event.target.files) void importFiles(event.target.files); event.target.value = ''; }} />
     </div>}
     <div className="asset-library-scroll">
-      {assets.length ? <div className={`asset-grid asset-grid-${view}`}>{assets.map((asset) => <AssetCard key={asset.filename} asset={asset} onDelete={onDelete} view={view} />)}</div> : <div className="empty-library">Your imported images will appear here.</div>}
+      {visibleAssets.length ? <div className={`asset-grid asset-grid-${view}`}>{visibleAssets.map((asset) => <AssetCard key={asset.filename} asset={asset} onDelete={onDelete} view={view} />)}</div> : <div className="empty-library">{hiddenFilenames.size ? 'Images hidden from this list only. No files were deleted.' : 'Your imported images will appear here.'}</div>}
     </div>
   </>;
 }

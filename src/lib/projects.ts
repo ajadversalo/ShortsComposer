@@ -1,8 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdir } from 'node:fs/promises';
+import { cp, lstat, mkdir, rm } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_SUBTITLE_STYLE, isSubtitleStyle, type SubtitleStyle } from '../types/subtitleStyle.ts';
 
 export type Project = { id: string; name: string; folderPath: string; createdAt: string; thumbnailFilename?: string | null; groupId?: string | null };
 export type ProjectGroup = { id: string; name: string; thumbnailFilename?: string | null };
@@ -35,6 +36,10 @@ function database() {
     try { db.exec('ALTER TABLE scenes ADD COLUMN focus_y REAL NOT NULL DEFAULT 0.5'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN transition_type TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN transition_duration REAL'); } catch { /* already migrated */ }
+    try { db.exec("ALTER TABLE projects ADD COLUMN timing_mode TEXT NOT NULL DEFAULT 'narration'"); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN duration REAL NOT NULL DEFAULT 3'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN music_filename TEXT'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN subtitle_style_json TEXT'); } catch { /* already migrated */ }
     db.exec('PRAGMA foreign_keys = ON');
   }
   return db;
@@ -82,6 +87,31 @@ export function assignProjectToGroup(projectId: string, groupId: string | null) 
 export function getThumbnail(id: string) { return (database().prepare('SELECT thumbnail_filename AS filename FROM projects WHERE id = ?').get(id) as { filename: string | null } | undefined)?.filename ?? null; }
 export function setThumbnail(id: string, filename: string) { database().prepare('UPDATE projects SET thumbnail_filename = ? WHERE id = ?').run(filename, id); }
 export function getTransition(id: string): string { return (database().prepare('SELECT transition FROM projects WHERE id = ?').get(id) as { transition: string } | undefined)?.transition ?? 'cut'; }
+export function getTimingMode(id: string): 'narration' | 'music' {
+  return (database().prepare('SELECT timing_mode AS mode FROM projects WHERE id = ?').get(id) as { mode?: string } | undefined)?.mode === 'music' ? 'music' : 'narration';
+}
+export function getMusic(id: string): string | null {
+  return (database().prepare('SELECT music_filename AS filename FROM projects WHERE id = ?').get(id) as { filename: string | null } | undefined)?.filename ?? null;
+}
+export function setMusic(id: string, filename: string | null) {
+  database().prepare('UPDATE projects SET music_filename = ? WHERE id = ?').run(filename, id);
+}
+export function setTimingMode(id: string, mode: 'narration' | 'music') {
+  database().prepare('UPDATE projects SET timing_mode = ? WHERE id = ?').run(mode, id);
+}
+export function getSubtitleStyle(id: string): SubtitleStyle {
+  const value = (database().prepare('SELECT subtitle_style_json AS style FROM projects WHERE id = ?').get(id) as { style: string | null } | undefined)?.style;
+  if (!value) return { ...DEFAULT_SUBTITLE_STYLE };
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isSubtitleStyle(parsed) ? parsed : { ...DEFAULT_SUBTITLE_STYLE };
+  } catch {
+    return { ...DEFAULT_SUBTITLE_STYLE };
+  }
+}
+export function saveSubtitleStyle(id: string, style: SubtitleStyle) {
+  database().prepare('UPDATE projects SET subtitle_style_json = ? WHERE id = ?').run(JSON.stringify(style), id);
+}
 export function setTransition(id: string, transition: string) {
   const allowed = new Set(['cut', 'crossfade', 'dissolve', 'wipeleft', 'wiperight', 'slideleft', 'slideright', 'circleopen']);
   if (allowed.has(transition)) database().prepare('UPDATE projects SET transition = ? WHERE id = ?').run(transition, id);
@@ -107,8 +137,60 @@ export async function createProject(nameInput: string): Promise<Project> {
   }
 }
 
+export async function cloneProject(sourceId: string, name: string): Promise<Project> {
+  const source = getProject(sourceId);
+  if (!source) throw new Error('Source project not found.');
+  const sourcePath = path.resolve(source.folderPath);
+  const rootPath = path.resolve(root);
+  if (path.dirname(sourcePath) !== rootPath) throw new Error('Source project is outside the app-managed project folder.');
+
+  const clone = await createProject(name);
+  const clonePath = path.resolve(clone.folderPath);
+  if (path.dirname(clonePath) !== rootPath || clonePath === sourcePath) throw new Error('Clone destination is invalid.');
+  try {
+    await cp(sourcePath, clonePath, {
+      recursive: true,
+      force: true,
+      filter: async (entry) => {
+        const relative = path.relative(sourcePath, entry);
+        if (relative && (relative.startsWith('..') || path.isAbsolute(relative) || relative.split(path.sep)[0] === 'Exports')) return false;
+        const stats = await lstat(entry);
+        return stats.isFile() || stats.isDirectory();
+      },
+    });
+
+    const db = database();
+    db.exec('BEGIN');
+    try {
+      const settings = db.prepare('SELECT * FROM projects WHERE id = ?').get(sourceId) as Record<string, string | number | null> | undefined;
+      if (!settings) throw new Error('Source project no longer exists.');
+      db.prepare(`UPDATE projects SET
+        group_id = ?, script = ?, narration_filename = ?, srt_filename = ?, thumbnail_filename = ?,
+        transition = ?, outro_image_filename = ?, outro_audio_filename = ?, outro_video_filename = ?,
+        outro_gap_duration = ?, outro_duration = ?, timing_mode = ?, music_filename = ?, subtitle_style_json = ? WHERE id = ?`).run(
+        settings.group_id, settings.script, settings.narration_filename, settings.srt_filename,
+        settings.thumbnail_filename, settings.transition, settings.outro_image_filename,
+        settings.outro_audio_filename, settings.outro_video_filename, settings.outro_gap_duration,
+        settings.outro_duration, settings.timing_mode, settings.music_filename, settings.subtitle_style_json, clone.id,
+      );
+      const sourceScenes = db.prepare('SELECT image, start_phrase, include_caption, motion_type, start_scale, end_scale, focus_x, focus_y, transition_type, transition_duration, duration FROM scenes WHERE project_id = ? ORDER BY position').all(sourceId) as Record<string, string | number | null>[];
+      const insert = db.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption, motion_type, start_scale, end_scale, focus_x, focus_y, transition_type, transition_duration, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      sourceScenes.forEach((scene, position) => insert.run(randomUUID(), clone.id, position, scene.image, scene.start_phrase, scene.include_caption, scene.motion_type, scene.start_scale, scene.end_scale, scene.focus_x, scene.focus_y, scene.transition_type, scene.transition_duration, scene.duration));
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    return { ...clone, groupId: source.groupId ?? null, thumbnailFilename: getThumbnail(clone.id) };
+  } catch (error) {
+    deleteProjectRecord(clone.id);
+    await rm(clonePath, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 export function getProject(id: string): Project | undefined {
-  return database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt FROM projects WHERE id = ?').get(id) as Project | undefined;
+  return database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt, thumbnail_filename AS thumbnailFilename, group_id AS groupId FROM projects WHERE id = ?').get(id) as Project | undefined;
 }
 
 export function deleteProjectRecord(id: string): boolean {
@@ -117,14 +199,14 @@ export function deleteProjectRecord(id: string): boolean {
 }
 
 export function getScenes(projectId: string) {
-  return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => { const item = scene as { id: string; image: string; startPhrase: string; includeCaption: number }; return { id: item.id, image: item.image, startPhrase: item.startPhrase, includeCaption: item.includeCaption !== 0 }; });
+  return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption, duration FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => { const item = scene as { id: string; image: string; startPhrase: string; includeCaption: number; duration: number }; return { id: item.id, image: item.image, startPhrase: item.startPhrase, includeCaption: item.includeCaption !== 0, duration: item.duration }; });
 }
 
-export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean }[]) {
+export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; duration?: number }[]) {
   const databaseInstance = database();
   databaseInstance.prepare('DELETE FROM scenes WHERE project_id = ?').run(projectId);
-  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption, motion_type, start_scale, end_scale, focus_x, focus_y, transition_type, transition_duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-  scenes.forEach((scene, position) => { insert.run(scene.id, projectId, position, scene.image, scene.startPhrase, scene.includeCaption === false ? 0 : 1, 'none', 1, 1.4, 0.5, 0.5, null, null); });
+  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption, motion_type, start_scale, end_scale, focus_x, focus_y, transition_type, transition_duration, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  scenes.forEach((scene, position) => { insert.run(scene.id, projectId, position, scene.image, scene.startPhrase, scene.includeCaption === false ? 0 : 1, 'none', 1, 1.4, 0.5, 0.5, null, null, scene.duration ?? 3); });
 }
 
 export function getScript(projectId: string): string {

@@ -13,6 +13,14 @@ A local Next.js app for organizing a short-form video project, mapping scene ima
 
   Restart the terminal and development server after installing. Check the tools with `ffmpeg -version` and `ffprobe -version`.
 
+- Optional local Whisper transcription. Install the Python dependency with:
+
+  ```powershell
+  python -m pip install -r requirements-whisper.txt
+  ```
+
+  The first transcription downloads the selected Whisper model; subsequent runs use the local model. Set `WHISPER_MODEL=small` for better accuracy, or `WHISPER_PYTHON` if Python is not on `PATH`.
+
 ## Run locally
 
 ```powershell
@@ -46,6 +54,8 @@ The folders are created when a project is created. `Thumbnail` and `Exports` are
 
 The Home dashboard lists projects. Use **New Project** to make one, or open a project to choose a tool. A project card can have an optional thumbnail, saved in its `Thumbnail` folder.
 
+Use **Clone Project** on Home to create a named copy of an existing project. The clone gets its own scene records, settings, images, audio, scripts, subtitles, and thumbnail. Generated exports and browser permission to an external source folder are not copied; the original remains unchanged.
+
 ### Project library
 
 The project library is the place to add and manage imported files. The image drop area handles images. **Import Assets** accepts multiple MP3, SRT, and JSON files and routes them by extension:
@@ -54,6 +64,10 @@ The project library is the place to add and manage imported files. The image dro
 - One MP3 narration is stored as `Audio/narration.mp3`. Importing another replaces it.
 - One SRT file is stored as `SRT/captions.srt`. Importing another replaces it. The upload checks for SRT-style timestamps.
 - A JSON scene mapping can be imported into the project's shared scene list.
+
+After uploading an MP3, **Transcribe MP3** runs Whisper locally and creates `SRT/captions.srt` plus `Script/image-timing.json`. Existing scene `startPhrase` values are matched to the transcript to calculate image start/end times. If a complete numbered script is present, its exact narration text is used for the SRT while Whisper supplies the timing. When a source folder was selected with folder write access, it also saves `captions.srt` and `image-timing.json` in that folder. Manual SRT upload remains available as an override.
+
+For shorts without narration, select **Music only (manual durations)** in Composer Pro. Choose a music MP3 and set each scene's duration in seconds (3 seconds by default). Export uses those durations without requiring or burning an SRT. The music track is stored separately from narration, loops if shorter than the scenes, and stops when the scenes end. Existing projects remain in narration mode unless you switch them.
 
 The library also lists the saved `Script/scenes.json` mapping. That saved mapping can be deleted from the library; deleting the file does not delete the scenes stored in SQLite.
 

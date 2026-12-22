@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { access, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { getNarration, getOutro, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
+import { getMusic, getNarration, getOutro, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
 import { randomUUID } from 'node:crypto';
 
 export const runtime = 'nodejs';
@@ -82,21 +82,44 @@ function captionsForScenes(srt: string, starts: number[], scenes: { includeCapti
     return sceneIndex >= 0 && scenes[sceneIndex]?.includeCaption !== false;
   }).join('\n\n') + '\n';
 }
+function editDistance(left: string, right: string): number {
+  const previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row++) {
+    let diagonal = previous[0];
+    previous[0] = row;
+    for (let column = 1; column <= right.length; column++) {
+      const above = previous[column];
+      previous[column] = left[row - 1] === right[column - 1]
+        ? diagonal
+        : Math.min(diagonal + 1, previous[column] + 1, previous[column - 1] + 1);
+      diagonal = above;
+    }
+  }
+  return previous[right.length];
+}
+function wordsMatch(left: string, right: string): boolean {
+  if (left === right || left.length >= 4 && (right.includes(left) || left.includes(right))) return true;
+  const longer = Math.max(left.length, right.length);
+  return longer >= 5 && editDistance(left, right) <= Math.max(1, Math.floor(longer * 0.3));
+}
 function bestSrtStart(srt: string, phrase: string, after: number): number | undefined {
-  const phraseWords = new Set(normalize(phrase).split(' ').filter(word => word.length > 2 || /\d/.test(word)));
-  if (!phraseWords.size) return undefined;
+  const phraseWords = normalize(phrase).split(' ').filter(word => word.length > 2 || /\d/.test(word));
+  if (!phraseWords.length) return undefined;
   const cues = srtCues(srt);
   let best: { start: number; score: number } | undefined;
   for (let startIndex = 0; startIndex < cues.length; startIndex++) {
     if (cues[startIndex].start <= after) continue;
     const words = new Set<string>();
-    for (let endIndex = startIndex; endIndex < Math.min(cues.length, startIndex + 4); endIndex++) {
+    // Whisper may split a long scene phrase across many short subtitle cues.
+    // Search a wider ordered window and tolerate normal recognition variance.
+    for (let endIndex = startIndex; endIndex < Math.min(cues.length, startIndex + 10); endIndex++) {
       normalize(cues[endIndex].text).split(' ').forEach(word => { if (word.length > 2 || /\d/.test(word)) words.add(word); });
-      const overlap = [...phraseWords].filter(word => words.has(word)).length / phraseWords.size;
+      const overlap = phraseWords.filter(word => [...words].some(candidate => wordsMatch(word, candidate))).length / phraseWords.length;
       if (!best || overlap > best.score) best = { start: cues[startIndex].start, score: overlap };
     }
   }
-  return best && best.score >= 0.5 ? best.start : undefined;
+  const minimumOverlap = phraseWords.length >= 8 ? 0.35 : 0.5;
+  return best && best.score >= minimumOverlap ? best.start : undefined;
 }
 function cueStartForPhrase(srt: string, phrase: string): number | undefined {
   const normalizedPhrase = normalize(phrase);
@@ -144,7 +167,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-    const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean } };
+    const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music'; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean } };
+    const musicMode = body.timingMode === 'music';
     const burnCaptions = body.captions !== false;
     const subtitleStyle = body.subtitleStyle ?? {};
     const subtitlePosition = ({ bottom: 2, middle: 5, top: 8 } as Record<string, number>)[subtitleStyle.position ?? 'bottom'] ?? 2;
@@ -157,9 +181,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // Keep the caption inside the 9:16 frame while still allowing fluid vertical movement.
     const subtitleMarginV = subtitlePositionY === undefined ? 100 : Math.min(500, Math.max(100, Math.round(((100 - subtitlePositionY) / 100) * 500)));
     const requestedScenes = Array.isArray(body.scenes)
-      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false }))
+      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false, duration: scene.duration ?? 3 }))
       : [];
-    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
+    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; duration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
       scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
@@ -170,9 +194,19 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const transition = body.transition && allowedTransitions.has(body.transition) ? body.transition : getTransition(id);
     const srtPath = path.join(project.folderPath, 'SRT', getSrt(id) ?? 'captions.srt');
     const srt = await readFile(srtPath, 'utf8').catch(() => '');
-    if (!srt && scenes.length > 1) return NextResponse.json({ error: 'An SRT file is required to time multiple scenes against the narration.' }, { status: 400 });
-    const audioPath = narration ? path.join(project.folderPath, 'Audio', narration) : undefined;
+    if (!musicMode && !srt && scenes.length > 1) return NextResponse.json({ error: 'An SRT file is required to time multiple scenes against the narration.' }, { status: 400 });
+    const generatedTiming = await readFile(path.join(project.folderPath, 'Script', 'image-timing.json'), 'utf8').then(value => JSON.parse(value) as { image?: string; start?: number }[]).catch(() => []);
+    const timingMatchesScenes = Array.isArray(generatedTiming) && generatedTiming.length === scenes.length && generatedTiming.every((item, index) => item.image === scenes[index].image);
+    const generatedStarts = timingMatchesScenes ? generatedTiming.map(item => item.start) : [];
+    const cueStarts = srtCues(srt).map(cue => cue.start);
+    const hasValidCueTiming = cueStarts.length === scenes.length && cueStarts.every((start, index) => index === 0 ? start === 0 : start > cueStarts[index - 1]);
+    const hasValidGeneratedTiming = timingMatchesScenes && generatedStarts.every((start, index) => Number.isFinite(start) && (index === 0 ? start === 0 : start! > generatedStarts[index - 1]!));
+    if (!musicMode && timingMatchesScenes && !hasValidGeneratedTiming && cueStarts.length === scenes.length && !hasValidCueTiming) return NextResponse.json({ error: 'The generated scene timings are invalid (several scenes start at the same time). Click Transcribe MP3 again to regenerate captions and timings before exporting.' }, { status: 400 });
+    const music = musicMode ? getMusic(id) : null;
+    if (musicMode && !music) return NextResponse.json({ error: 'Choose a music MP3 before exporting in music-only mode.' }, { status: 400 });
+    const audioPath = musicMode ? music ? path.join(project.folderPath, 'Audio', 'Music', music) : undefined : narration ? path.join(project.folderPath, 'Audio', narration) : undefined;
     const audioDuration = audioPath ? await probeDuration(audioPath).catch(() => undefined) : undefined;
+    if (musicMode && !audioDuration) return NextResponse.json({ error: 'The music MP3 could not be read. Choose it again before exporting.' }, { status: 400 });
     const imagePaths = scenes.map(scene => path.join(project.folderPath, 'Images', scene.image));
     await Promise.all(imagePaths.map(file => access(file)));
     const outro = getOutro(id);
@@ -191,6 +225,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const starts: (number | undefined)[] = [];
     scenes.forEach((scene, index) => {
       if (index === 0) { starts.push(0); return; }
+      if (musicMode) { starts.push((starts[index - 1] ?? 0) + (scenes[index - 1].duration ?? 3)); return; }
+      if (hasValidGeneratedTiming) { starts.push(generatedStarts[index]); return; }
+      if (hasValidCueTiming) { starts.push(cueStarts[index]); return; }
       const previous = starts[index - 1] ?? 0;
       if (!srt) { starts.push(undefined); return; }
       if (!scene.startPhrase.trim()) { starts.push(undefined); return; }
@@ -198,11 +235,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const matched = exact !== undefined ? exact : bestSrtStart(srt, scene.startPhrase, previous);
       starts.push(matched !== undefined && matched > previous ? matched : undefined);
     });
-    const unaligned = scenes.map((scene, index) => srt && index > 0 && starts[index] === undefined ? `Scene ${index + 1}${scene.startPhrase.trim() ? ` (“${scene.startPhrase.trim()}”)` : ' (missing start phrase)'}` : null).filter(Boolean);
+    const unaligned = scenes.map((scene, index) => !musicMode && srt && index > 0 && starts[index] === undefined ? `Scene ${index + 1}${scene.startPhrase.trim() ? ` (“${scene.startPhrase.trim()}”)` : ' (missing start phrase)'}` : null).filter(Boolean);
     if (unaligned.length) return NextResponse.json({ error: `Could not align these scenes to the narration subtitles: ${unaligned.join('; ')}. Update their start phrases to match the SRT, then export again.` }, { status: 400 });
     const sceneStarts = starts as number[];
     if (sceneStarts.some((time, index) => index > 0 && time <= sceneStarts[index-1])) return NextResponse.json({ error: 'Scene phrases must appear in order.' }, { status: 400 });
-    const totalDuration = Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
+    if (musicMode && scenes.some(scene => !Number.isFinite(scene.duration ?? 3) || (scene.duration ?? 3) < 1 || (scene.duration ?? 3) > 120)) return NextResponse.json({ error: 'Music-only scene durations must be between 1 and 120 seconds.' }, { status: 400 });
+    const totalDuration = musicMode ? sceneStarts[sceneStarts.length - 1] + (scenes[scenes.length - 1].duration ?? 3) : Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
     const outroDuration = hasOutroSettings ? Math.max(outro.duration ?? outroAudioDuration, outroAudioDuration) : 0;
     const finalDuration = totalDuration + (hasOutroVideo ? outroVideoDuration : hasOutroSettings ? outro.gapDuration + outroDuration : 0);
     const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
@@ -213,7 +251,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     await mkdir(outputDir, { recursive: true });
     const jobId = randomUUID();
     const output = path.join(outputDir, `video-${jobId}.mp4`);
-    const captionsEnabled = burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
+    const captionsEnabled = !musicMode && burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
     let captionPath = srtPath;
     if (captionsEnabled) {
       captionPath = path.join(outputDir, `captions-${jobId}.ass`);
@@ -238,7 +276,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
         for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? transitionDurations[i + 1] : 0)).toFixed(3), '-i', imagePaths[i]);
         const mainAudioIndex = audioPath && audioDuration ? imagePaths.length : undefined;
-        if (mainAudioIndex !== undefined) args.push('-i', audioPath!);
+        if (mainAudioIndex !== undefined) {
+          if (musicMode) args.push('-stream_loop', '-1');
+          args.push('-i', audioPath!);
+        }
         const outroVideoIndex = hasOutroVideo ? imagePaths.length + (mainAudioIndex === undefined ? 0 : 1) : undefined;
         if (outroVideoIndex !== undefined) args.push('-i', outroVideoPath!);
         const outroImageIndex = hasOutroSettings ? imagePaths.length + (mainAudioIndex === undefined ? 0 : 1) : undefined;

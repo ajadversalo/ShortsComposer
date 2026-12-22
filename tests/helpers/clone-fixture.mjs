@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+process.chdir(process.argv[2]);
+const projects = await import('../../src/lib/projects.ts');
+const source = await projects.createProject('Source');
+const group = projects.createProjectGroup('Series');
+projects.assignProjectToGroup(source.id, group.id);
+projects.setTimingMode(source.id, 'music');
+projects.setMusic(source.id, 'music.mp3');
+projects.setThumbnail(source.id, 'cover.jpg');
+projects.saveScenes(source.id, [{ id: 'source-scene', image: 'one.jpg', startPhrase: '', duration: 4.5 }]);
+await writeFile(path.join(source.folderPath, 'Images', 'one.jpg'), 'image bytes');
+await writeFile(path.join(source.folderPath, 'Thumbnail', 'cover.jpg'), 'cover bytes');
+await writeFile(path.join(source.folderPath, 'Script', 'image-timing.json'), '[]');
+await writeFile(path.join(source.folderPath, 'SRT', 'captions.srt'), 'captions');
+await mkdir(path.join(source.folderPath, 'Audio', 'Music'), { recursive: true });
+await writeFile(path.join(source.folderPath, 'Audio', 'Music', 'music.mp3'), 'music bytes');
+await mkdir(path.join(source.folderPath, 'Exports'));
+await writeFile(path.join(source.folderPath, 'Exports', 'old.mp4'), 'old render');
+
+const clone = await projects.cloneProject(source.id, 'Source Copy');
+assert.notEqual(clone.id, source.id);
+assert.equal(clone.groupId, group.id);
+assert.equal(clone.thumbnailFilename, 'cover.jpg');
+assert.equal(projects.getTimingMode(clone.id), 'music');
+assert.equal(projects.getMusic(clone.id), 'music.mp3');
+assert.deepEqual(projects.getScenes(clone.id).map(scene => [scene.image, scene.duration]), [['one.jpg', 4.5]]);
+assert.notEqual(projects.getScenes(clone.id)[0].id, 'source-scene');
+assert.equal(await readFile(path.join(clone.folderPath, 'Images', 'one.jpg'), 'utf8'), 'image bytes');
+assert.equal(await readFile(path.join(clone.folderPath, 'Thumbnail', 'cover.jpg'), 'utf8'), 'cover bytes');
+assert.equal(await readFile(path.join(clone.folderPath, 'Script', 'image-timing.json'), 'utf8'), '[]');
+assert.equal(await readFile(path.join(clone.folderPath, 'SRT', 'captions.srt'), 'utf8'), 'captions');
+assert.equal(await readFile(path.join(clone.folderPath, 'Audio', 'Music', 'music.mp3'), 'utf8'), 'music bytes');
+await assert.rejects(stat(path.join(clone.folderPath, 'Exports', 'old.mp4')));
+assert.equal(await readFile(path.join(source.folderPath, 'Exports', 'old.mp4'), 'utf8'), 'old render');
+process.stdout.write('clone verified\n');
