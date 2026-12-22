@@ -7,7 +7,7 @@ import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import type { EditorScene, ImageAsset } from '@/types/scene';
 
-export default function SceneRow({ scene, index, asset, onPhrase, onCaptionToggle, onDuration, onDelete, thumbnailMode, timingMode = 'narration' }: { scene: EditorScene; index: number; asset?: ImageAsset; onPhrase: (value: string) => void; onCaptionToggle: (value: boolean) => void; onDuration?: (value: number) => void; onDelete: () => void; thumbnailMode?: 'thumbnails'; timingMode?: 'narration' | 'music' }) {
+export default function SceneRow({ scene, index, asset, onPhrase, onCaptionToggle, onDuration, onDelete, thumbnailMode, timingMode = 'narration' }: { scene: EditorScene; index: number; asset?: ImageAsset; onPhrase: (value: string) => void; onCaptionToggle: (value: boolean) => void; onDuration?: (value: number) => void; onDelete: () => void; thumbnailMode?: 'thumbnails'; timingMode?: 'narration' | 'music' | 'narration-music' }) {
   const { setNodeRef: setDropRef, isOver } = useDroppable({ id: `drop:${scene.id}`, data: { type: 'image-target', sceneId: scene.id } });
   const { attributes, listeners, setNodeRef, transform, transition: sortTransition, isDragging } = useSortable({ id: scene.id, data: { type: 'scene', sceneId: scene.id } });
   if (thumbnailMode) return <article ref={setNodeRef} className={`scene-thumb-card scene-thumb-card-${thumbnailMode} ${isDragging ? 'sorting' : ''}`} style={{ transform: CSS.Transform.toString(transform), transition: sortTransition }} title={scene.startPhrase || 'No start phrase'}>

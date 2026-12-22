@@ -87,8 +87,10 @@ export function assignProjectToGroup(projectId: string, groupId: string | null) 
 export function getThumbnail(id: string) { return (database().prepare('SELECT thumbnail_filename AS filename FROM projects WHERE id = ?').get(id) as { filename: string | null } | undefined)?.filename ?? null; }
 export function setThumbnail(id: string, filename: string) { database().prepare('UPDATE projects SET thumbnail_filename = ? WHERE id = ?').run(filename, id); }
 export function getTransition(id: string): string { return (database().prepare('SELECT transition FROM projects WHERE id = ?').get(id) as { transition: string } | undefined)?.transition ?? 'cut'; }
-export function getTimingMode(id: string): 'narration' | 'music' {
-  return (database().prepare('SELECT timing_mode AS mode FROM projects WHERE id = ?').get(id) as { mode?: string } | undefined)?.mode === 'music' ? 'music' : 'narration';
+export type TimingMode = 'narration' | 'music' | 'narration-music';
+export function getTimingMode(id: string): TimingMode {
+  const mode = (database().prepare('SELECT timing_mode AS mode FROM projects WHERE id = ?').get(id) as { mode?: string } | undefined)?.mode;
+  return mode === 'music' || mode === 'narration-music' ? mode : 'narration';
 }
 export function getMusic(id: string): string | null {
   return (database().prepare('SELECT music_filename AS filename FROM projects WHERE id = ?').get(id) as { filename: string | null } | undefined)?.filename ?? null;
@@ -96,7 +98,7 @@ export function getMusic(id: string): string | null {
 export function setMusic(id: string, filename: string | null) {
   database().prepare('UPDATE projects SET music_filename = ? WHERE id = ?').run(filename, id);
 }
-export function setTimingMode(id: string, mode: 'narration' | 'music') {
+export function setTimingMode(id: string, mode: TimingMode) {
   database().prepare('UPDATE projects SET timing_mode = ? WHERE id = ?').run(mode, id);
 }
 export function getSubtitleStyle(id: string): SubtitleStyle {
