@@ -2,6 +2,7 @@ export interface SceneMapping {
   image: string;
   startPhrase: string;
   includeCaption?: boolean;
+  zoom?: boolean;
   duration?: number;
 }
 

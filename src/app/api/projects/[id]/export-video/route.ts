@@ -45,8 +45,10 @@ function assTime(seconds: number) {
   const centiseconds = Math.floor((safe - Math.floor(safe)) * 100);
   return `${hours}:${String(minutes).padStart(2, '0')}:${String(wholeSeconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}`;
 }
-function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number }) {
-  const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,${style.font},${style.size},${assColor(style.color, '#FFFFFF')},${assColor(style.color, '#FFFFFF')},${assColor(style.outlineColor, '#000000')},&H80000000,${style.bold ? -1 : 0},0,0,0,100,100,0,0,1,${style.outlineWidth},${style.shadow},${style.alignment},80,80,${style.marginV},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
+function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number; glassBackground?: boolean; glassOpacity?: number }) {
+  const glass = style.glassBackground === true;
+  const glassAlpha = Math.round((1 - Math.min(0.95, Math.max(0.1, style.glassOpacity ?? 0.52))) * 255).toString(16).padStart(2, '0').toUpperCase();
+  const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,${style.font},${style.size},${assColor(style.color, '#FFFFFF')},${assColor(style.color, '#FFFFFF')},${assColor(style.outlineColor, '#000000')},${glass ? `&H${glassAlpha}000000` : '&H80000000'},${style.bold ? -1 : 0},0,0,0,100,100,0,0,1,${style.outlineWidth},${style.shadow},${style.alignment},80,80,${style.marginV},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
   const events = srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
     const lines = block.split(/\r?\n/);
     const timeLine = lines.find(line => line.includes('-->'));
@@ -61,6 +63,24 @@ function srtToAss(srt: string, style: { font: string; size: number; bold: boolea
   return `${header}\n${events.join('\n')}\n`;
 }
 function lastSrtEnd(srt: string) { const ends = [...srt.matchAll(/-->\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})/g)].map(match => parseTime(match[1])); return ends.length ? Math.max(...ends) : 0; }
+type CaptionPanelSegment = { start: number; end: number; height: number };
+function captionPanelSegments(srt: string, fontSize: number): CaptionPanelSegment[] {
+  const charsPerLine = Math.max(14, Math.floor(1080 / Math.max(1, fontSize * 0.58)));
+  return srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
+    const lines = block.split(/\r?\n/);
+    const timeLine = lines.find(line => line.includes('-->'));
+    if (!timeLine) return [];
+    const [startValue, endValue] = timeLine.split('-->').map(value => value.trim());
+    const text = lines.slice(lines.indexOf(timeLine) + 1).join(' ').trim();
+    if (!text) return [];
+    const lineCount = Math.max(1, Math.ceil(text.length / charsPerLine));
+    return [{
+      start: parseTime(startValue),
+      end: parseTime(endValue),
+      height: Math.min(460, Math.max(120, Math.ceil(40 + lineCount * fontSize * 1.15))),
+    }];
+  });
+}
 type SrtCue = { start: number; text: string };
 function srtCues(srt: string): SrtCue[] {
   return srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
@@ -167,7 +187,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-    const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean } };
+  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean } };
     const musicMode = body.timingMode === 'music';
     const mixedMode = body.timingMode === 'narration-music';
     const burnCaptions = body.captions !== false;
@@ -182,9 +202,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // Keep the caption inside the 9:16 frame while still allowing fluid vertical movement.
     const subtitleMarginV = subtitlePositionY === undefined ? 100 : Math.min(500, Math.max(100, Math.round(((100 - subtitlePositionY) / 100) * 500)));
     const requestedScenes = Array.isArray(body.scenes)
-      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false, duration: scene.duration ?? 3 }))
+      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false, zoom: scene.zoom === true, duration: scene.duration ?? 3 }))
       : [];
-    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; duration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
+    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
       scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
@@ -220,11 +240,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const hasOutroSettings = Boolean(outro.imageFilename || outro.audioFilename);
     const hasOutroVideo = Boolean(outro.videoFilename);
     if (hasOutroVideo && hasOutroSettings) return NextResponse.json({ error: 'Choose either an outro MP4 or the image/audio outro, not both.' }, { status: 400 });
-    if (hasOutroSettings && (!outro.imageFilename || !outro.audioFilename)) return NextResponse.json({ error: 'Choose both an outro image and an outro MP3, or clear the unused outro setting.' }, { status: 400 });
+    if (hasOutroSettings && !outro.imageFilename) return NextResponse.json({ error: 'Choose an outro image, or clear the unused outro setting.' }, { status: 400 });
     const outroImagePath = hasOutroSettings ? path.join(project.folderPath, 'Images', outro.imageFilename!) : undefined;
-    const outroAudioPath = hasOutroSettings ? path.join(project.folderPath, 'Audio', outro.audioFilename!) : undefined;
+    const outroAudioPath = hasOutroSettings && outro.audioFilename ? path.join(project.folderPath, 'Audio', outro.audioFilename) : undefined;
     const outroAudioDuration = outroAudioPath ? await probeDuration(outroAudioPath) : 0;
-    if (outroImagePath && outroAudioPath) await Promise.all([access(outroImagePath), access(outroAudioPath)]);
+    if (outroImagePath) await access(outroImagePath);
+    if (outroAudioPath) await access(outroAudioPath);
     const outroVideoPath = hasOutroVideo ? path.join(project.folderPath, 'Videos', outro.videoFilename!) : undefined;
     if (outroVideoPath) await access(outroVideoPath);
     const outroVideoDuration = outroVideoPath ? await probeDuration(outroVideoPath) : 0;
@@ -248,7 +269,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (sceneStarts.some((time, index) => index > 0 && time <= sceneStarts[index-1])) return NextResponse.json({ error: 'Scene phrases must appear in order.' }, { status: 400 });
     if (musicMode && scenes.some(scene => !Number.isFinite(scene.duration ?? 3) || (scene.duration ?? 3) < 1 || (scene.duration ?? 3) > 120)) return NextResponse.json({ error: 'Music-only scene durations must be between 1 and 120 seconds.' }, { status: 400 });
     const totalDuration = musicMode ? sceneStarts[sceneStarts.length - 1] + (scenes[scenes.length - 1].duration ?? 3) : Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
-    const outroDuration = hasOutroSettings ? Math.max(outro.duration ?? outroAudioDuration, outroAudioDuration) : 0;
+    const outroDuration = hasOutroSettings ? Math.max(outro.duration ?? (outroAudioDuration || 3), outroAudioDuration) : 0;
     const finalDuration = totalDuration + (hasOutroVideo ? outroVideoDuration : hasOutroSettings ? outro.gapDuration + outroDuration : 0);
     const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
     const sceneTransitions = scenes.map((_, index) => index === 0 ? 'cut' : transition);
@@ -259,10 +280,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const jobId = randomUUID();
     const output = path.join(outputDir, `video-${jobId}.mp4`);
     const captionsEnabled = !musicMode && burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
+    const captionText = captionsEnabled && scenes.some(scene => scene.includeCaption === false) ? captionsForScenes(srt, sceneStarts, scenes) : srt;
+    const glassPanelSegments = captionsEnabled ? captionPanelSegments(captionText, subtitleSize) : [];
     let captionPath = srtPath;
     if (captionsEnabled) {
       captionPath = path.join(outputDir, `captions-${jobId}.ass`);
-      const captionText = scenes.some(scene => scene.includeCaption === false) ? captionsForScenes(srt, sceneStarts, scenes) : srt;
       await writeFile(captionPath, srtToAss(captionText, {
         font: subtitleFont ?? 'Arial',
         size: subtitleSize,
@@ -274,6 +296,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         alignment: subtitlePositionY === undefined ? subtitlePosition : 5,
         marginV: subtitleMarginV,
         positionY: subtitlePositionY,
+            glassBackground: subtitleStyle.glassBackground,
+        glassOpacity: subtitleStyle.glassOpacity,
       }), 'utf8');
     }
     const job: ExportJob = { projectName: project.name, output, progress: 0, status: 'running' };
@@ -282,21 +306,28 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       try {
         const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
         for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? transitionDurations[i + 1] : 0)).toFixed(3), '-i', imagePaths[i]);
-        const mainAudioIndex = audioPath && audioDuration ? imagePaths.length : undefined;
+        let nextInputIndex = imagePaths.length;
+        const mainAudioIndex = audioPath && audioDuration ? nextInputIndex++ : undefined;
         if (mainAudioIndex !== undefined) {
           if (musicMode) args.push('-stream_loop', '-1');
           args.push('-i', audioPath!);
         }
-        const musicAudioIndex = mixedMode && musicPath && musicDuration ? imagePaths.length + 1 : undefined;
+        const musicAudioIndex = mixedMode && musicPath && musicDuration ? nextInputIndex++ : undefined;
         if (musicAudioIndex !== undefined) args.push('-stream_loop', '-1', '-i', musicPath!);
-        const outroVideoIndex = hasOutroVideo ? imagePaths.length + (mainAudioIndex === undefined ? 0 : 1) : undefined;
+        const outroVideoIndex = hasOutroVideo ? nextInputIndex++ : undefined;
         if (outroVideoIndex !== undefined) args.push('-i', outroVideoPath!);
-        const outroImageIndex = hasOutroSettings ? imagePaths.length + (mainAudioIndex === undefined ? 0 : 1) : undefined;
+        const outroImageIndex = hasOutroSettings ? nextInputIndex++ : undefined;
         if (outroImageIndex !== undefined) args.push('-loop', '1', '-framerate', '30', '-t', outroDuration.toFixed(3), '-i', outroImagePath!);
-        const outroAudioIndex = outroImageIndex === undefined ? undefined : outroImageIndex + 1;
+        const outroAudioIndex = outroAudioPath ? nextInputIndex++ : undefined;
         if (outroAudioIndex !== undefined) args.push('-i', outroAudioPath!);
-        const filters = imagePaths.map((_, index) => `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${index}]`);
+        const filters = imagePaths.map((_, index) => {
+          const inputDuration = durations[index] + (index < imagePaths.length - 1 ? transitionDurations[index + 1] : 0);
+          const frameCount = Math.max(1, Math.round(inputDuration * 30));
+          const zoom = scenes[index]?.zoom === true ? `,zoompan=z='min(1+on/${frameCount}*0.1,1.1)':d=1:s=1080x1920:fps=30` : '';
+          return `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p${zoom},setpts=PTS-STARTPTS[v${index}]`;
+        });
         let musicMainLabel: string | undefined;
+        let musicBackgroundLabel: string | undefined;
         if (mixedMode && mainAudioIndex !== undefined && musicAudioIndex !== undefined) {
           filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[voice]`);
           const delay = Math.round(musicSettings.start * 1000);
@@ -311,9 +342,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         if (mixedMode && musicAudioIndex !== undefined && (hasOutroSettings || hasOutroVideo)) {
           const delay = Math.round((totalDuration + musicSettings.start) * 1000);
           filters.push(`[${musicAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicbg]`);
+          musicBackgroundLabel = '[musicbg]';
         } else if (musicMode && musicMainLabel !== undefined && (hasOutroSettings || hasOutroVideo)) {
           const delay = Math.round((totalDuration + musicSettings.start) * 1000);
           filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicbg]`);
+          musicBackgroundLabel = '[musicbg]';
         }
         if (imagePaths.length > 1 && sceneTransitions.some(type => type !== 'cut')) {
           let previous = '[v0]';
@@ -330,7 +363,46 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
         let videoLabel = '[outv]';
         if (captionsEnabled) {
-          filters.push(`[outv]ass=filename='${escapeSubtitlePath(captionPath)}'[captioned]`);
+          let captionBase = '[outv]';
+          if ((subtitleStyle.glassBackground === true || subtitleStyle.blackBackground === true) && glassPanelSegments.length > 0) {
+            const glassOpacity = Math.min(0.95, Math.max(0.1, Number(subtitleStyle.glassOpacity) || 0.52));
+            const panelWidth = 1080;
+            const panelCount = Math.max(1, glassPanelSegments.length);
+            let currentGlassLabel = '[glassinput0]';
+            if (subtitleStyle.blackBackground === true) {
+              filters.push('[outv]null[glassinput0]');
+            } else {
+              const splitLabels = Array.from({ length: panelCount + 1 }, (_, index) => `[glassinput${index}]`).join('');
+              filters.push(`[outv]split=${panelCount + 1}${splitLabels}`);
+            }
+            for (let index = 0; index < glassPanelSegments.length; index++) {
+              const segment = glassPanelSegments[index];
+              const panelHeight = segment.height;
+              const panelX = 0;
+              const panelY = Math.max(0, Math.min(1920 - panelHeight, Math.round(((subtitlePositionY ?? 88) / 100) * 1920 - panelHeight / 2)));
+              const panelSource = `[glassinput${index + 1}]`;
+              const panelLabel = `[glasspanel${index}]`;
+              if (subtitleStyle.blackBackground === true) {
+                filters.push(`color=c=black@${glassOpacity.toFixed(2)}:s=${panelWidth}x${panelHeight}:r=30:d=${finalDuration.toFixed(3)},format=rgba${panelLabel}`);
+              } else {
+                filters.push(`${panelSource}crop=${panelWidth}:${panelHeight}:${panelX}:${panelY},boxblur=14:2,colorchannelmixer=aa=${glassOpacity.toFixed(2)}${panelLabel}`);
+              }
+              let visiblePanel = panelLabel;
+              if (subtitleStyle.glassBorder !== false) {
+                visiblePanel = `[glassborder${index}]`;
+                filters.push(`${panelLabel}drawbox=x=0:y=0:w=${panelWidth}:h=${panelHeight}:color=white@0.24:t=2${visiblePanel}`);
+              }
+              if (subtitleStyle.glassBorder === false) {
+                filters.push(`${currentGlassLabel}${panelLabel}overlay=${panelX}:${panelY}:format=auto:enable='between(t,${segment.start.toFixed(3)},${segment.end.toFixed(3)})'[glassmix${index}]`);
+              } else {
+                filters.push(`${currentGlassLabel}${visiblePanel}overlay=${panelX}:${panelY}:format=auto:enable='between(t,${segment.start.toFixed(3)},${segment.end.toFixed(3)})'[glassmix${index}]`);
+              }
+              currentGlassLabel = `[glassmix${index}]`;
+            }
+            filters.push(`${currentGlassLabel}null[glassvideo]`);
+            captionBase = '[glassvideo]';
+          }
+          filters.push(`${captionBase}ass=filename='${escapeSubtitlePath(captionPath)}'[captioned]`);
           videoLabel = '[captioned]';
         }
         if (hasOutroVideo && outroVideoIndex !== undefined) {
@@ -344,7 +416,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           if (outroVideoHasAudio) filters.push(`[${outroVideoIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${outroVideoDuration.toFixed(3)},asetpts=PTS-STARTPTS[outroaudio]`);
           else filters.push(`anullsrc=r=48000:cl=stereo:d=${outroVideoDuration.toFixed(3)}[outroaudio]`);
           filters.push('[mainaudio][outroaudio]concat=n=2:v=0:a=1[finalaudio]');
-        } else if (hasOutroSettings && outroImageIndex !== undefined && outroAudioIndex !== undefined) {
+        } else if (hasOutroSettings && outroImageIndex !== undefined) {
           filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[mainv]`);
           if (outro.gapDuration > 0) filters.push(`color=c=black:s=1080x1920:r=30:d=${outro.gapDuration.toFixed(3)},format=yuv420p,setpts=PTS-STARTPTS[blackgap]`);
           filters.push(`[${outroImageIndex}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS,trim=duration=${outroDuration.toFixed(3)}[outroclip]`);
@@ -357,7 +429,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           else if (mainAudioIndex !== undefined) filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
           else filters.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[mainaudio]`);
           if (outro.gapDuration > 0) filters.push(`anullsrc=r=48000:cl=stereo:d=${outro.gapDuration.toFixed(3)}[silence]`);
-          filters.push(`[${outroAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${outroDuration.toFixed(3)},asetpts=PTS-STARTPTS[outroaudio]`);
+          if (outroAudioIndex !== undefined) filters.push(`[${outroAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${outroDuration.toFixed(3)},asetpts=PTS-STARTPTS[outroaudio]`);
+          else filters.push(`anullsrc=r=48000:cl=stereo:d=${outroDuration.toFixed(3)}[outroaudio]`);
           const audioSegments = ['[mainaudio]'];
           if (outro.gapDuration > 0) audioSegments.push('[silence]');
           audioSegments.push('[outroaudio]');
@@ -365,9 +438,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         } else {
           filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[finalv]`);
         }
-        if ((mixedMode || musicMode) && (hasOutroSettings || hasOutroVideo)) filters.push('[finalaudio][musicbg]amix=inputs=2:duration=first:dropout_transition=0[finalmix]');
+        if (musicBackgroundLabel !== undefined && (hasOutroSettings || hasOutroVideo)) filters.push(`[finalaudio]${musicBackgroundLabel}amix=inputs=2:duration=first:dropout_transition=0[finalmix]`);
         args.push('-filter_complex', filters.join(';'), '-map', '[finalv]');
-        if (hasOutroSettings || hasOutroVideo) args.push('-map', mixedMode || musicMode ? '[finalmix]' : '[finalaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
+        if (hasOutroSettings || hasOutroVideo) args.push('-map', musicBackgroundLabel !== undefined ? '[finalmix]' : '[finalaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         else if (mixedMode) args.push('-map', '[mainmix]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         else if (musicMode && musicMainLabel !== undefined) args.push('-map', musicMainLabel, '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         else if (mainAudioIndex !== undefined) args.push('-map', `${mainAudioIndex}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');

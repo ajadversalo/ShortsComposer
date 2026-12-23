@@ -15,7 +15,7 @@ function database() {
   if (!db) {
     mkdirSync(path.dirname(dbPath), { recursive: true });
     db = new DatabaseSync(dbPath);
-    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut", outro_image_filename TEXT, outro_audio_filename TEXT, outro_gap_duration REAL NOT NULL DEFAULT 1, outro_duration REAL, outro_video_filename TEXT); CREATE TABLE IF NOT EXISTS project_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1, motion_type TEXT NOT NULL DEFAULT "none", start_scale REAL NOT NULL DEFAULT 1, end_scale REAL NOT NULL DEFAULT 1.4, focus_x REAL NOT NULL DEFAULT 0.5, focus_y REAL NOT NULL DEFAULT 0.5, transition_type TEXT, transition_duration REAL);');
+    db.exec('CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, folder_path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, script TEXT NOT NULL DEFAULT "", narration_filename TEXT, srt_filename TEXT, thumbnail_filename TEXT, transition TEXT NOT NULL DEFAULT "cut", outro_image_filename TEXT, outro_audio_filename TEXT, outro_gap_duration REAL NOT NULL DEFAULT 1, outro_duration REAL, outro_video_filename TEXT); CREATE TABLE IF NOT EXISTS project_groups (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS scenes (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, position INTEGER NOT NULL, image TEXT NOT NULL, start_phrase TEXT NOT NULL, include_caption INTEGER NOT NULL DEFAULT 1, motion_type TEXT NOT NULL DEFAULT "none", start_scale REAL NOT NULL DEFAULT 1, end_scale REAL NOT NULL DEFAULT 1.4, focus_x REAL NOT NULL DEFAULT 0.5, focus_y REAL NOT NULL DEFAULT 0.5, transition_type TEXT, transition_duration REAL, subtle_zoom INTEGER NOT NULL DEFAULT 0);');
     try { db.exec("ALTER TABLE projects ADD COLUMN group_id TEXT REFERENCES project_groups(id) ON DELETE SET NULL"); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE project_groups ADD COLUMN thumbnail_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN script TEXT NOT NULL DEFAULT ""'); } catch { /* already migrated */ }
@@ -38,6 +38,7 @@ function database() {
     try { db.exec('ALTER TABLE scenes ADD COLUMN transition_duration REAL'); } catch { /* already migrated */ }
     try { db.exec("ALTER TABLE projects ADD COLUMN timing_mode TEXT NOT NULL DEFAULT 'narration'"); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE scenes ADD COLUMN duration REAL NOT NULL DEFAULT 3'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE scenes ADD COLUMN subtle_zoom INTEGER NOT NULL DEFAULT 0'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN music_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN music_original_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN music_start REAL NOT NULL DEFAULT 0'); } catch { /* already migrated */ }
@@ -217,14 +218,14 @@ export function deleteProjectRecord(id: string): boolean {
 }
 
 export function getScenes(projectId: string) {
-  return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption, duration FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => { const item = scene as { id: string; image: string; startPhrase: string; includeCaption: number; duration: number }; return { id: item.id, image: item.image, startPhrase: item.startPhrase, includeCaption: item.includeCaption !== 0, duration: item.duration }; });
+  return database().prepare('SELECT id, image, start_phrase AS startPhrase, include_caption AS includeCaption, subtle_zoom AS zoom, duration FROM scenes WHERE project_id = ? ORDER BY position').all(projectId).map((scene) => { const item = scene as { id: string; image: string; startPhrase: string; includeCaption: number; zoom: number; duration: number }; return { id: item.id, image: item.image, startPhrase: item.startPhrase, includeCaption: item.includeCaption !== 0, zoom: item.zoom !== 0, duration: item.duration }; });
 }
 
-export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; duration?: number }[]) {
+export function saveScenes(projectId: string, scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[]) {
   const databaseInstance = database();
   databaseInstance.prepare('DELETE FROM scenes WHERE project_id = ?').run(projectId);
-  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption, motion_type, start_scale, end_scale, focus_x, focus_y, transition_type, transition_duration, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
-  scenes.forEach((scene, position) => { insert.run(scene.id, projectId, position, scene.image, scene.startPhrase, scene.includeCaption === false ? 0 : 1, 'none', 1, 1.4, 0.5, 0.5, null, null, scene.duration ?? 3); });
+  const insert = databaseInstance.prepare('INSERT INTO scenes (id, project_id, position, image, start_phrase, include_caption, motion_type, start_scale, end_scale, focus_x, focus_y, transition_type, transition_duration, subtle_zoom, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  scenes.forEach((scene, position) => { insert.run(scene.id, projectId, position, scene.image, scene.startPhrase, scene.includeCaption === false ? 0 : 1, 'none', 1, 1.4, 0.5, 0.5, null, null, scene.zoom === true ? 1 : 0, scene.duration ?? 3); });
 }
 
 export function getScript(projectId: string): string {
