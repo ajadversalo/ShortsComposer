@@ -186,6 +186,10 @@ button, textarea { font: inherit; }
 .music-settings-modal label { display: grid; gap: 8px; font-weight: 600; }
 .music-settings-modal .ant-input-number { width: 140px; }
 .music-settings-modal .ant-slider { margin: 4px 8px 0; }
+.zoom-direction-picker { display: grid; grid-template-columns: repeat(3, 28px); gap: 2px; width: max-content; margin-top: 4px; padding: 3px; border: 1px solid #cad8ce; border-radius: 7px; background: #f5f8f5; }
+.zoom-direction-button { display: grid; place-items: center; width: 28px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: #526159; cursor: pointer; font-size: 18px; line-height: 1; }
+.zoom-direction-button:hover { border-color: #9fc6a8; background: #e8f3ea; color: var(--green); }
+.zoom-direction-button.selected { border-color: var(--green); background: var(--green); color: #fff; }
 .music-volume-control { display: flex; align-items: center; gap: 16px; }
 .music-volume-control .ant-slider { flex: 1; min-width: 120px; }
 .music-volume-control .ant-input-number { width: 110px; }

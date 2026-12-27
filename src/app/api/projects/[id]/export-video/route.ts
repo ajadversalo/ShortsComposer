@@ -188,7 +188,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; musicSettings?: { start?: number; volume?: number }; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean } };
+  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; musicSettings?: { start?: number; volume?: number }; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; zoomDirection?: 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right'; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean } };
     const musicMode = body.timingMode === 'music';
     const mixedMode = body.timingMode === 'narration-music';
     const burnCaptions = body.captions !== false;
@@ -202,10 +202,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const subtitlePositionY = Number.isFinite(Number(subtitleStyle.positionY)) ? Math.min(100, Math.max(0, Number(subtitleStyle.positionY))) : undefined;
     // Keep the caption inside the 9:16 frame while still allowing fluid vertical movement.
     const subtitleMarginV = subtitlePositionY === undefined ? 100 : Math.min(500, Math.max(100, Math.round(((100 - subtitlePositionY) / 100) * 500)));
-    const requestedScenes = Array.isArray(body.scenes)
-      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false, zoom: scene.zoom === true, duration: scene.duration ?? 3 }))
+    const requestedScenes: { id: string; image: string; startPhrase: string; includeCaption: boolean; zoom: boolean; zoomDirection: 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right'; duration: number }[] = Array.isArray(body.scenes)
+      ? body.scenes.filter(scene => typeof scene?.image === 'string' && scene.image).map((scene, index) => ({ id: scene.id || `scene-${index}`, image: scene.image!, startPhrase: typeof scene.startPhrase === 'string' ? scene.startPhrase : '', includeCaption: scene.includeCaption !== false, zoom: scene.zoom === true, zoomDirection: (scene.zoomDirection ?? 'center') as 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right', duration: scene.duration ?? 3 }))
       : [];
-    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
+    let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; zoom?: boolean; zoomDirection?: string; duration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
       scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp','.mp4','.webm','.mov'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `media-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
@@ -273,7 +273,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (musicMode && scenes.some(scene => !Number.isFinite(scene.duration ?? 3) || (scene.duration ?? 3) < 1 || (scene.duration ?? 3) > 120)) return NextResponse.json({ error: 'Music-only scene durations must be between 1 and 120 seconds.' }, { status: 400 });
     const totalDuration = musicMode ? sceneStarts[sceneStarts.length - 1] + (scenes[scenes.length - 1].duration ?? 3) : Math.max(audioDuration ?? 0, srt ? lastSrtEnd(srt) : 0, sceneStarts[sceneStarts.length - 1] + 3);
     const outroDuration = hasOutroSettings ? Math.max(outro.duration ?? (outroAudioDuration || 3), outroAudioDuration) : 0;
-    const finalDuration = totalDuration + (hasOutroVideo ? outroVideoDuration : hasOutroSettings ? outro.gapDuration + outroDuration : 0);
+    const finalDuration = totalDuration + (hasOutroVideo ? outro.gapDuration + outroVideoDuration : hasOutroSettings ? outro.gapDuration + outroDuration : 0);
     const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
     const sceneTransitions = scenes.map((_, index) => index === 0 ? 'cut' : transition);
     const transitionDurations = scenes.map((_, index) => index === 0 || transition === 'cut' ? 0 : 0.8);
@@ -338,11 +338,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         const filters = mediaPaths.map((_, index) => {
           const inputDuration = inputDurations[index];
           const frameCount = Math.max(1, Math.round(inputDuration * 30));
-          const zoom = scenes[index]?.zoom === true ? `,zoompan=z='min(1+on/${frameCount}*0.1,1.1)':d=1:s=1080x1920:fps=30` : '';
+          const zoomDirection = scenes[index]?.zoomDirection ?? 'center';
+          const zoomX = zoomDirection.includes('left') ? '0' : zoomDirection.includes('right') ? '(iw-iw/zoom)' : '(iw-iw/zoom)/2';
+          const zoomY = zoomDirection.includes('top') ? '0' : zoomDirection.includes('bottom') ? '(ih-ih/zoom)' : '(ih-ih/zoom)/2';
+          // Zoompan crops at integer input pixels. Work at 2x resolution in 4:4:4 so
+          // the crop can move in half-output-pixel increments rather than two-pixel jumps.
+          const zoom = scenes[index]?.zoom === true ? `,scale=2160:3840:flags=lanczos,format=yuv444p,zoompan=z='min(1+max(on-1,0)/${Math.max(1, frameCount - 1)}*0.1,1.1)':x='${zoomX}':y='${zoomY}':d=1:s=1080x1920:fps=30` : '';
           const video = sceneVideoPlayback[index];
           const lastFrame = video?.holdLastFrame ? 'reverse,trim=end_frame=1,setpts=PTS-STARTPTS,' : '';
           const pad = video ? `,tpad=stop_mode=clone:stop_duration=${inputDuration.toFixed(3)},trim=duration=${inputDuration.toFixed(3)}` : '';
-          return `[${index}:v]${lastFrame}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p${zoom}${pad},setpts=PTS-STARTPTS[v${index}]`;
+          return `[${index}:v]${lastFrame}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30${zoom},format=yuv420p${pad},setpts=PTS-STARTPTS[v${index}]`;
         });
         let musicMainLabel: string | undefined;
         let musicBackgroundLabel: string | undefined;
@@ -425,15 +430,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
         if (hasOutroVideo && outroVideoIndex !== undefined) {
           filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[mainv]`);
+          if (outro.gapDuration > 0) filters.push(`color=c=black:s=1080x1920:r=30:d=${outro.gapDuration.toFixed(3)},format=yuv420p,setpts=PTS-STARTPTS[blackgap]`);
           filters.push(`[${outroVideoIndex}:v:0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS,trim=duration=${outroVideoDuration.toFixed(3)}[outroclip]`);
-          filters.push('[mainv][outroclip]concat=n=2:v=1:a=0[finalv]');
+          const videoSegments = ['[mainv]'];
+          if (outro.gapDuration > 0) videoSegments.push('[blackgap]');
+          videoSegments.push('[outroclip]');
+          filters.push(`${videoSegments.join('')}concat=n=${videoSegments.length}:v=1:a=0[finalv]`);
           if (mixedMode) filters.push('[mainmix]atrim=duration=' + totalDuration.toFixed(3) + ',asetpts=PTS-STARTPTS[mainaudio]');
           else if (musicMode && musicMainLabel !== undefined) filters.push(`${musicMainLabel}atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
           else if (mainAudioIndex !== undefined) filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
           else filters.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[mainaudio]`);
+          if (outro.gapDuration > 0) filters.push(`anullsrc=r=48000:cl=stereo:d=${outro.gapDuration.toFixed(3)}[silence]`);
           if (outroVideoHasAudio) filters.push(`[${outroVideoIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${outroVideoDuration.toFixed(3)},asetpts=PTS-STARTPTS[outroaudio]`);
           else filters.push(`anullsrc=r=48000:cl=stereo:d=${outroVideoDuration.toFixed(3)}[outroaudio]`);
-          filters.push('[mainaudio][outroaudio]concat=n=2:v=0:a=1[finalaudio]');
+          const audioSegments = ['[mainaudio]'];
+          if (outro.gapDuration > 0) audioSegments.push('[silence]');
+          audioSegments.push('[outroaudio]');
+          filters.push(`${audioSegments.join('')}concat=n=${audioSegments.length}:v=0:a=1[finalaudio]`);
         } else if (hasOutroSettings && outroImageIndex !== undefined) {
           filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[mainv]`);
           if (outro.gapDuration > 0) filters.push(`color=c=black:s=1080x1920:r=30:d=${outro.gapDuration.toFixed(3)},format=yuv420p,setpts=PTS-STARTPTS[blackgap]`);

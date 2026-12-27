@@ -4,6 +4,7 @@ export interface SceneMapping {
   startPhrase: string;
   includeCaption?: boolean;
   zoom?: boolean;
+  zoomDirection?: 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right';
   duration?: number;
 }
 
