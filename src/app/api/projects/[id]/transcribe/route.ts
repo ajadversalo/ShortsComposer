@@ -15,7 +15,11 @@ function runWhisper(audioPath: string, prompt: string): Promise<{ language?: str
   const python = process.env.WHISPER_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const script = path.join(process.cwd(), 'scripts', 'transcribe.py');
   return new Promise((resolve, reject) => {
-    const child = spawn(python, [script, audioPath, prompt], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(python, [script, audioPath, prompt], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout += chunk.toString(); });
@@ -52,7 +56,7 @@ function parseScript(value: string): ScriptBlock[] {
     const numbered = line.match(/^\d+[.)]\s+(.*)$/);
     if (numbered) {
       finish();
-      current.push(numbered[1].replace(/\*\*/g, '').replace(/[^\s]+\.(?:png|jpe?g|webp)\b/i, '').trim());
+      current.push(numbered[1].replace(/\*\*/g, '').replace(/[^\s]+\.(?:png|jpe?g|webp|mp4|webm|mov)\b/i, '').trim());
     } else if (line) current.push(line.replace(/\*\*/g, '').trim());
   }
   finish();
@@ -93,8 +97,11 @@ export async function POST(request: Request, { params }: Context) {
     if (compressedScene >= 0) return NextResponse.json({ error: `Whisper placed scene ${compressedScene + 1} less than a quarter-second after the previous scene. No caption or timing files were changed; check the narration and scene phrases.` }, { status: 422 });
     const body = await request.json().catch(() => ({})) as { script?: unknown };
     const scriptBlocks = typeof body.script === 'string' ? parseScript(body.script) : [];
-    if (typeof body.script === 'string' && body.script.trim() && scriptBlocks.length !== scenes.length) return NextResponse.json({ error: `The numbered script has ${scriptBlocks.length} scenes, but the project has ${scenes.length}. No caption or timing files were changed.` }, { status: 422 });
-    const useScript = scriptBlocks.length === scenes.length && scenes.length > 0;
+    const silentFinalScene = scenes.length > 1 && !scenes.at(-1)!.startPhrase.trim();
+    const scriptMatchesScenes = scriptBlocks.length === scenes.length ||
+      silentFinalScene && scriptBlocks.length === scenes.length - 1;
+    if (typeof body.script === 'string' && body.script.trim() && !scriptMatchesScenes) return NextResponse.json({ error: `The numbered script has ${scriptBlocks.length} narrated scenes, but the project has ${scenes.length} scenes. Only the final scene may omit narration. No caption or timing files were changed.` }, { status: 422 });
+    const useScript = scriptMatchesScenes && scriptBlocks.length > 0;
     const srt = useScript ? createScriptSrt(scriptBlocks, timing.map(item => item.start), transcript.duration || transcript.segments.at(-1)?.end || 0) : createSrt(transcript.segments);
     await writeFile(path.join(srtFolder, 'captions.srt'), srt, 'utf8');
     setSrt(id, 'captions.srt');

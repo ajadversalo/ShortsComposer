@@ -79,8 +79,13 @@ export function createTimingJson(scenes: { image: string; startPhrase: string }[
   const starts: (number | null)[] = [];
   scenes.forEach((scene, index) => {
     if (index === 0) { starts.push(0); return; }
+    if (index === scenes.length - 1 && !scene.startPhrase.trim()) { starts.push(duration); return; }
     const previous = starts[index - 1];
-    starts.push(previous === null ? null : fuzzyStart(segments, scene.startPhrase, previous));
+    const matchedStart = previous === null ? null : fuzzyStart(segments, scene.startPhrase, previous);
+    // A final visual may have no spoken cue even if its scene row contains
+    // descriptive text. Keep it after the narration instead of failing the
+    // whole transcription because that text was never spoken.
+    starts.push(index === scenes.length - 1 && matchedStart === null ? duration : matchedStart);
   });
   return scenes.map((scene, index) => ({ image: scene.image, start: starts[index], end: index + 1 < starts.length ? starts[index + 1] : duration, startPhrase: scene.startPhrase, matched: starts[index] !== null }));
 }

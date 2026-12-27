@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { getMusic, getMusicSettings, getNarration, getOutro, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
 import { randomUUID } from 'node:crypto';
+import { isSceneVideo, planSceneVideoPlayback } from '@/lib/sceneVideoPlayback';
 
 export const runtime = 'nodejs';
 type ExportJob = { projectName: string; output: string; progress: number; status: 'running' | 'done' | 'error'; error?: string; cancelled?: boolean; process?: ReturnType<typeof spawn> };
@@ -168,7 +169,7 @@ function probeDuration(file: string): Promise<number> {
     let output = ''; let error = '';
     child.stdout.on('data', chunk => output += String(chunk)); child.stderr.on('data', chunk => error += String(chunk));
     child.on('error', e => reject((e as NodeJS.ErrnoException).code === 'ENOENT' ? new Error('FFprobe is not installed or is not available on PATH. Install FFmpeg and FFprobe, then restart the development server.') : new Error(`Could not start FFprobe: ${e.message}`)));
-    child.on('close', code => { const duration = Number(output.trim()); if (code === 0 && Number.isFinite(duration) && duration > 0) resolve(duration); else reject(new Error(`Could not read narration duration. ${error}`)); });
+    child.on('close', code => { const duration = Number(output.trim()); if (code === 0 && Number.isFinite(duration) && duration > 0) resolve(duration); else reject(new Error(`Could not read media duration. ${error}`)); });
   });
 }
 
@@ -187,7 +188,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean } };
+  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; musicSettings?: { start?: number; volume?: number }; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean } };
     const musicMode = body.timingMode === 'music';
     const mixedMode = body.timingMode === 'narration-music';
     const burnCaptions = body.captions !== false;
@@ -207,9 +208,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     let scenes: { id: string; image: string; startPhrase: string; includeCaption?: boolean; zoom?: boolean; duration?: number }[] = requestedScenes.length ? requestedScenes : getScenes(id).filter(scene => scene.image);
     if (!scenes.length) {
       const files = await readdir(path.join(project.folderPath, 'Images'), { withFileTypes: true });
-      scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `image-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
+      scenes = files.filter(file => file.isFile() && ['.jpg','.jpeg','.png','.webp','.mp4','.webm','.mov'].includes(path.extname(file.name).toLowerCase())).map((file, index) => ({ id: `media-${index}`, image: file.name, startPhrase: '', includeCaption: true })).sort((a,b) => a.image.localeCompare(b.image, undefined, { numeric:true, sensitivity:'base' }));
     }
-    if (!scenes.length) return NextResponse.json({ error: 'Import at least one image before exporting.' }, { status: 400 });
+    if (!scenes.length) return NextResponse.json({ error: 'Import at least one image or video before exporting.' }, { status: 400 });
     const narration = getNarration(id);
     const allowedTransitions = new Set(['cut', 'crossfade', 'dissolve', 'wipeleft', 'wiperight', 'slideleft', 'slideright', 'circleopen']);
     const transition = body.transition && allowedTransitions.has(body.transition) ? body.transition : getTransition(id);
@@ -224,7 +225,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const hasValidGeneratedTiming = timingMatchesScenes && generatedStarts.every((start, index) => Number.isFinite(start) && (index === 0 ? start === 0 : start! - generatedStarts[index - 1]! >= 0.25));
     if (!musicMode && timingMatchesScenes && !hasValidGeneratedTiming && cueStarts.length === scenes.length && !hasValidCueTiming) return NextResponse.json({ error: 'The generated scene timings are invalid (several scenes start at the same time). Click Transcribe MP3 again to regenerate captions and timings before exporting.' }, { status: 400 });
     const music = musicMode || mixedMode ? getMusic(id) : null;
-    const musicSettings = getMusicSettings(id);
+    const requestedMusicSettings = body.musicSettings ?? getMusicSettings(id);
+    if (!Number.isFinite(requestedMusicSettings.start) || requestedMusicSettings.start! < 0 || requestedMusicSettings.start! > 3600 || !Number.isFinite(requestedMusicSettings.volume) || requestedMusicSettings.volume! < 0 || requestedMusicSettings.volume! > 1) return NextResponse.json({ error: 'Music settings must have a start between 0 and 3600 seconds and a volume between 0% and 100%.' }, { status: 400 });
+    const musicSettings = { start: requestedMusicSettings.start!, volume: requestedMusicSettings.volume! };
     if ((musicMode || mixedMode) && !music) return NextResponse.json({ error: mixedMode ? 'Choose a music MP3 before exporting with narration + music.' : 'Choose a music MP3 before exporting in music-only mode.' }, { status: 400 });
     if (mixedMode && !narration) return NextResponse.json({ error: 'Choose a narration MP3 before exporting with narration + music.' }, { status: 400 });
     const narrationPath = !musicMode && narration ? path.join(project.folderPath, 'Audio', narration) : undefined;
@@ -234,8 +237,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const musicDuration = musicPath ? await probeDuration(musicPath).catch(() => undefined) : undefined;
     if (musicMode && !audioDuration) return NextResponse.json({ error: 'The music MP3 could not be read. Choose it again before exporting.' }, { status: 400 });
     if (mixedMode && (!audioDuration || !musicDuration)) return NextResponse.json({ error: 'The narration or music MP3 could not be read. Choose both files again before exporting.' }, { status: 400 });
-    const imagePaths = scenes.map(scene => path.join(project.folderPath, 'Images', scene.image));
-    await Promise.all(imagePaths.map(file => access(file)));
+    const mediaPaths = scenes.map(scene => path.join(project.folderPath, 'Images', scene.image));
+    await Promise.all(mediaPaths.map(file => access(file)));
     const outro = getOutro(id);
     const hasOutroSettings = Boolean(outro.imageFilename || outro.audioFilename);
     const hasOutroVideo = Boolean(outro.videoFilename);
@@ -258,7 +261,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       if (hasValidCueTiming) { starts.push(cueStarts[index]); return; }
       const previous = starts[index - 1] ?? 0;
       if (!srt) { starts.push(undefined); return; }
-      if (!scene.startPhrase.trim()) { starts.push(undefined); return; }
+      if (!scene.startPhrase.trim()) { starts.push(index === scenes.length - 1 ? Math.max(lastSrtEnd(srt), previous + 0.25) : undefined); return; }
       const exact = cueStartForPhrase(srt, scene.startPhrase);
       const matched = exact !== undefined ? exact : bestSrtStart(srt, scene.startPhrase, previous);
       starts.push(matched !== undefined && matched > previous ? matched : undefined);
@@ -275,6 +278,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const sceneTransitions = scenes.map((_, index) => index === 0 ? 'cut' : transition);
     const transitionDurations = scenes.map((_, index) => index === 0 || transition === 'cut' ? 0 : 0.8);
     if (transitionDurations.some((duration, index) => duration > 0 && durations[index] <= duration)) return NextResponse.json({ error: 'Transition durations must be shorter than the scenes they enter.' }, { status: 400 });
+    const inputDurations = durations.map((duration, index) => duration + (index < scenes.length - 1 ? transitionDurations[index + 1] : 0));
+    const videoFilenames = [...new Set(scenes.map(scene => scene.image).filter(isSceneVideo))];
+    const videoDurations = new Map(await Promise.all(videoFilenames.map(async filename => [filename, await probeDuration(path.join(project.folderPath, 'Images', filename))] as const)));
+    const sceneVideoPlayback = planSceneVideoPlayback(scenes.map(scene => scene.image), sceneStarts, inputDurations, videoDurations);
     const outputDir = path.join(project.folderPath, 'Exports');
     await mkdir(outputDir, { recursive: true });
     const jobId = randomUUID();
@@ -305,8 +312,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     void (async () => {
       try {
         const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
-        for (let i = 0; i < imagePaths.length; i++) args.push('-loop', '1', '-framerate', '30', '-t', (durations[i] + (i < imagePaths.length - 1 ? transitionDurations[i + 1] : 0)).toFixed(3), '-i', imagePaths[i]);
-        let nextInputIndex = imagePaths.length;
+        for (let i = 0; i < mediaPaths.length; i++) {
+          const video = sceneVideoPlayback[i];
+          if (video?.holdLastFrame) {
+            const clipDuration = videoDurations.get(scenes[i].image)!;
+            const tailDuration = Math.min(0.5, clipDuration);
+            args.push('-ss', Math.max(0, clipDuration - tailDuration).toFixed(3), '-t', tailDuration.toFixed(3), '-an', '-i', mediaPaths[i]);
+          } else if (video) args.push('-ss', video.sourceStart.toFixed(3), '-t', video.sourceDuration.toFixed(3), '-an', '-i', mediaPaths[i]);
+          else args.push('-loop', '1', '-framerate', '30', '-t', inputDurations[i].toFixed(3), '-i', mediaPaths[i]);
+        }
+        let nextInputIndex = mediaPaths.length;
         const mainAudioIndex = audioPath && audioDuration ? nextInputIndex++ : undefined;
         if (mainAudioIndex !== undefined) {
           if (musicMode) args.push('-stream_loop', '-1');
@@ -320,11 +335,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         if (outroImageIndex !== undefined) args.push('-loop', '1', '-framerate', '30', '-t', outroDuration.toFixed(3), '-i', outroImagePath!);
         const outroAudioIndex = outroAudioPath ? nextInputIndex++ : undefined;
         if (outroAudioIndex !== undefined) args.push('-i', outroAudioPath!);
-        const filters = imagePaths.map((_, index) => {
-          const inputDuration = durations[index] + (index < imagePaths.length - 1 ? transitionDurations[index + 1] : 0);
+        const filters = mediaPaths.map((_, index) => {
+          const inputDuration = inputDurations[index];
           const frameCount = Math.max(1, Math.round(inputDuration * 30));
           const zoom = scenes[index]?.zoom === true ? `,zoompan=z='min(1+on/${frameCount}*0.1,1.1)':d=1:s=1080x1920:fps=30` : '';
-          return `[${index}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p${zoom},setpts=PTS-STARTPTS[v${index}]`;
+          const video = sceneVideoPlayback[index];
+          const lastFrame = video?.holdLastFrame ? 'reverse,trim=end_frame=1,setpts=PTS-STARTPTS,' : '';
+          const pad = video ? `,tpad=stop_mode=clone:stop_duration=${inputDuration.toFixed(3)},trim=duration=${inputDuration.toFixed(3)}` : '';
+          return `[${index}:v]${lastFrame}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p${zoom}${pad},setpts=PTS-STARTPTS[v${index}]`;
         });
         let musicMainLabel: string | undefined;
         let musicBackgroundLabel: string | undefined;
@@ -333,7 +351,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           const delay = Math.round(musicSettings.start * 1000);
           filters.push(`[${musicAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicmain]`);
           musicMainLabel = '[musicmain]';
-          filters.push('[voice][musicmain]amix=inputs=2:duration=first:dropout_transition=0[mainmix]');
+          filters.push('[voice][musicmain]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mainmix]');
         } else if (musicMode && mainAudioIndex !== undefined) {
           const delay = Math.round(musicSettings.start * 1000);
           filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicmain]`);
@@ -348,18 +366,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicbg]`);
           musicBackgroundLabel = '[musicbg]';
         }
-        if (imagePaths.length > 1 && sceneTransitions.some(type => type !== 'cut')) {
+        if (mediaPaths.length > 1 && sceneTransitions.some(type => type !== 'cut')) {
           let previous = '[v0]';
-          for (let index = 1; index < imagePaths.length; index++) {
-            const outputLabel = index === imagePaths.length - 1 ? '[outv]' : `[x${index}]`;
+          for (let index = 1; index < mediaPaths.length; index++) {
+            const outputLabel = index === mediaPaths.length - 1 ? '[outv]' : `[x${index}]`;
             const duration = transitionDurations[index] || 0.001;
             const xfadeType = sceneTransitions[index] === 'crossfade' || sceneTransitions[index] === 'cut' ? 'fade' : sceneTransitions[index];
             filters.push(`${previous}[v${index}]xfade=transition=${xfadeType}:duration=${duration.toFixed(3)}:offset=${sceneStarts[index].toFixed(3)}${outputLabel}`);
             previous = outputLabel;
           }
         } else {
-          const concatInputs = imagePaths.map((_, index) => `[v${index}]`).join('');
-          filters.push(`${concatInputs}concat=n=${imagePaths.length}:v=1:a=0[outv]`);
+          const concatInputs = mediaPaths.map((_, index) => `[v${index}]`).join('');
+          filters.push(`${concatInputs}concat=n=${mediaPaths.length}:v=1:a=0[outv]`);
         }
         let videoLabel = '[outv]';
         if (captionsEnabled) {
@@ -438,7 +456,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         } else {
           filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[finalv]`);
         }
-        if (musicBackgroundLabel !== undefined && (hasOutroSettings || hasOutroVideo)) filters.push(`[finalaudio]${musicBackgroundLabel}amix=inputs=2:duration=first:dropout_transition=0[finalmix]`);
+        if (musicBackgroundLabel !== undefined && (hasOutroSettings || hasOutroVideo)) filters.push(`[finalaudio]${musicBackgroundLabel}amix=inputs=2:duration=first:dropout_transition=0:normalize=0[finalmix]`);
         args.push('-filter_complex', filters.join(';'), '-map', '[finalv]');
         if (hasOutroSettings || hasOutroVideo) args.push('-map', musicBackgroundLabel !== undefined ? '[finalmix]' : '[finalaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         else if (mixedMode) args.push('-map', '[mainmix]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');

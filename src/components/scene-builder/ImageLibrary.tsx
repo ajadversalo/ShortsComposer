@@ -16,11 +16,12 @@ const viewOptions: { key: LibraryView; label: string; icon: React.ReactNode }[] 
 ];
 
 function AssetCard({ asset, onDelete, view }: { asset: ImageAsset; onDelete: (asset: ImageAsset) => void; view: LibraryView }) {
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: `image:${asset.filename}`, data: { type: 'image', filename: asset.filename } });
+  const isVideo = asset.mediaType === 'video' || /\.(mp4|webm|mov)$/i.test(asset.filename);
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({ id: `media:${asset.filename}`, data: { type: 'media', filename: asset.filename } });
   return <div ref={setNodeRef} {...listeners} {...attributes} className={`asset-card asset-card-${view}`} style={{ opacity: isDragging ? .45 : 1, transform: transform ? `translate3d(${transform.x}px,${transform.y}px,0)` : undefined }} title="Drag into a scene">
-    <img className="asset-image" src={asset.previewUrl} alt={asset.filename} draggable={false} />
+    {isVideo ? <video className="asset-image" src={asset.previewUrl} muted playsInline preload="metadata" /> : <img className="asset-image" src={asset.previewUrl} alt={asset.filename} draggable={false} />}
     <div className="asset-filename" title={asset.filename}>{asset.filename}</div>
-    <Popconfirm title="Delete this image?" description="This removes the file from this project." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => onDelete(asset)}><Button className="asset-delete" type="text" danger size="small" aria-label={`Delete ${asset.filename}`} icon={<DeleteOutlined />} onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} /></Popconfirm>
+    <Popconfirm title={`Delete this ${isVideo ? 'video' : 'image'}?`} description="This removes the file from this project." okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => onDelete(asset)}><Button className="asset-delete" type="text" danger size="small" aria-label={`Delete ${asset.filename}`} icon={<DeleteOutlined />} onPointerDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} /></Popconfirm>
   </div>;
 }
 
@@ -45,16 +46,16 @@ export default function ImageLibrary({ assets, onAdded, onDelete, projectId, hid
   }
 
   async function importFiles(files: FileList | File[]) {
-    const valid = Array.from(files).filter((file) => /\.(png|jpe?g|webp)$/i.test(file.name));
-    if (!valid.length) { messageApi.warning('Choose PNG, JPEG or WebP images.'); return; }
+    const valid = Array.from(files).filter((file) => /\.(png|jpe?g|webp|mp4|webm|mov)$/i.test(file.name));
+    if (!valid.length) { messageApi.warning('Choose PNG, JPEG, WebP, MP4, WebM or MOV files.'); return; }
     setBusy(true);
     try {
       const added = await Promise.all(valid.map(async (file) => {
         const body = new FormData(); body.append('file', file); body.append('projectId', projectId);
         const response = await fetch('/api/images', { method: 'POST', body });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.error ?? 'Image import failed.');
-        return { id: result.filename, filename: result.filename, previewUrl: result.previewUrl } as ImageAsset;
+        if (!response.ok) throw new Error(result.error ?? 'Media import failed.');
+        return { id: result.filename, filename: result.filename, previewUrl: result.previewUrl, mediaType: /\.(mp4|webm|mov)$/i.test(result.filename) ? 'video' : 'image' } as ImageAsset;
       }));
       setHiddenFilenames(current => {
         const next = new Set(current);

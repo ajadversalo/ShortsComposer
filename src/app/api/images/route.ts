@@ -4,7 +4,9 @@ import path from 'node:path';
 import { getProject } from '@/lib/projects';
 
 export const runtime = 'nodejs';
-const allowed = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const allowed = new Set(['.png', '.jpg', '.jpeg', '.webp', '.mp4', '.webm', '.mov']);
+const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const videoExtensions = new Set(['.mp4', '.webm', '.mov']);
 
 async function imageFolder(projectId: string) {
   const project = getProject(projectId);
@@ -22,9 +24,9 @@ export async function GET(request: NextRequest) {
   const filename = request.nextUrl.searchParams.get('filename');
   if (filename) {
     const extension = path.extname(filename).toLowerCase();
-    if (!allowed.has(extension) || path.basename(filename) !== filename) return NextResponse.json({ error: 'Image not found.' }, { status: 404 });
+    if (!allowed.has(extension) || path.basename(filename) !== filename) return NextResponse.json({ error: 'Media not found.' }, { status: 404 });
     try {
-      const contentType = extension === '.png' ? 'image/png' : extension === '.webp' ? 'image/webp' : 'image/jpeg';
+      const contentType = extension === '.png' ? 'image/png' : extension === '.webp' ? 'image/webp' : extension === '.mp4' ? 'video/mp4' : extension === '.webm' ? 'video/webm' : extension === '.mov' ? 'video/quicktime' : 'image/jpeg';
       return new NextResponse(await readFile(path.join(target, filename)), { headers: { 'Content-Type': contentType, 'Cache-Control': 'no-store' } });
     } catch { return NextResponse.json({ error: 'Image not found.' }, { status: 404 }); }
   }
@@ -41,9 +43,11 @@ export async function POST(request: NextRequest) {
   const target = typeof projectId === 'string' ? await imageFolder(projectId) : undefined;
   if (!target) return NextResponse.json({ error: 'Choose a valid project.' }, { status: 400 });
   const file = data.get('file');
-  if (!(file instanceof File)) return NextResponse.json({ error: 'Choose an image file.' }, { status: 400 });
+  if (!(file instanceof File)) return NextResponse.json({ error: 'Choose an image or video file.' }, { status: 400 });
   const extension = path.extname(file.name).toLowerCase();
-  if (!allowed.has(extension) || !file.type.startsWith('image/')) return NextResponse.json({ error: 'Only PNG, JPEG and WebP images are supported.' }, { status: 415 });
+  const isImage = imageExtensions.has(extension) && file.type.startsWith('image/');
+  const isVideo = videoExtensions.has(extension) && (file.type.startsWith('video/') || extension === '.mov');
+  if (!isImage && !isVideo) return NextResponse.json({ error: 'Only PNG, JPEG, WebP, MP4, WebM and MOV files are supported.' }, { status: 415 });
   const filename = path.basename(file.name).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim();
   if (!filename) return NextResponse.json({ error: 'The filename is not valid.' }, { status: 400 });
   await writeFile(path.join(target, filename), Buffer.from(await file.arrayBuffer()));
@@ -54,7 +58,7 @@ export async function DELETE(request: NextRequest) {
   const projectId = request.nextUrl.searchParams.get('projectId');
   const filename = request.nextUrl.searchParams.get('filename');
   const target = projectId ? await imageFolder(projectId) : undefined;
-  if (!target || !filename || path.basename(filename) !== filename || !allowed.has(path.extname(filename).toLowerCase())) return NextResponse.json({ error: 'Choose a valid project image.' }, { status: 400 });
+  if (!target || !filename || path.basename(filename) !== filename || !allowed.has(path.extname(filename).toLowerCase())) return NextResponse.json({ error: 'Choose a valid project media file.' }, { status: 400 });
   try { await unlink(path.join(target, filename)); return NextResponse.json({ ok: true }); }
-  catch { return NextResponse.json({ error: 'Image could not be deleted.' }, { status: 404 }); }
+  catch { return NextResponse.json({ error: 'Media could not be deleted.' }, { status: 404 }); }
 }

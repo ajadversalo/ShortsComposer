@@ -51,7 +51,8 @@ function database() {
 
 export async function listProjects(): Promise<Project[]> {
   await mkdir(path.dirname(dbPath), { recursive: true });
-  return database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt, thumbnail_filename AS thumbnailFilename, group_id AS groupId FROM projects ORDER BY created_at DESC').all() as unknown as Project[];
+  const projects = database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt, group_id AS groupId FROM projects ORDER BY created_at DESC').all() as unknown as Project[];
+  return projects.map(project => ({ ...project, thumbnailFilename: getThumbnail(project.id) }));
 }
 
 export function listProjectGroups(): ProjectGroup[] {
@@ -88,8 +89,9 @@ export function assignProjectToGroup(projectId: string, groupId: string | null) 
   if (!result.changes) throw new Error('Project not found.');
 }
 
-export function getThumbnail(id: string) { return (database().prepare('SELECT thumbnail_filename AS filename FROM projects WHERE id = ?').get(id) as { filename: string | null } | undefined)?.filename ?? null; }
-export function setThumbnail(id: string, filename: string) { database().prepare('UPDATE projects SET thumbnail_filename = ? WHERE id = ?').run(filename, id); }
+export function getThumbnail(id: string) {
+  return null;
+}
 export function getTransition(id: string): string { return (database().prepare('SELECT transition FROM projects WHERE id = ?').get(id) as { transition: string } | undefined)?.transition ?? 'cut'; }
 export type TimingMode = 'narration' | 'music' | 'narration-music';
 export function getTimingMode(id: string): TimingMode {
@@ -142,17 +144,24 @@ export async function createProject(nameInput: string): Promise<Project> {
   await mkdir(path.dirname(dbPath), { recursive: true });
   await mkdir(root, { recursive: true });
   const folderPath = path.join(root, name);
+  const existing = database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt, group_id AS groupId FROM projects WHERE folder_path = ?').get(folderPath) as Project | undefined;
+  if (existing) return existing;
   const id = randomUUID();
   const createdAt = new Date().toISOString();
   const dirs = ['Images', 'Audio', 'Script', 'SRT', 'Thumbnail'];
   const { mkdir: makeDir } = await import('node:fs/promises');
   try {
-    await makeDir(folderPath);
-    await Promise.all(dirs.map((dir) => makeDir(path.join(folderPath, dir))));
+    const folderStats = await lstat(folderPath).catch(error => {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (folderStats && !folderStats.isDirectory()) throw new Error('A file with that project name already exists.');
+    await makeDir(folderPath, { recursive: true });
+    await Promise.all(dirs.map((dir) => makeDir(path.join(folderPath, dir), { recursive: true })));
     database().prepare('INSERT INTO projects (id, name, folder_path, created_at) VALUES (?, ?, ?, ?)').run(id, name, folderPath, createdAt);
     return { id, name, folderPath, createdAt };
   } catch (error) {
-    throw new Error(error instanceof Error && 'code' in error && error.code === 'EEXIST' ? 'A project with that folder name already exists.' : 'Could not create the project folders.');
+    throw new Error(error instanceof Error ? error.message : 'Could not create the project folders.');
   }
 }
 
@@ -162,6 +171,12 @@ export async function cloneProject(sourceId: string, name: string): Promise<Proj
   const sourcePath = path.resolve(source.folderPath);
   const rootPath = path.resolve(root);
   if (path.dirname(sourcePath) !== rootPath) throw new Error('Source project is outside the app-managed project folder.');
+  const destinationPath = path.resolve(path.join(root, name.trim()));
+  const destinationExists = await lstat(destinationPath).then(() => true).catch(error => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+    throw error;
+  });
+  if (destinationExists || database().prepare('SELECT id FROM projects WHERE folder_path = ?').get(destinationPath)) throw new Error('A project with that folder name already exists.');
 
   const clone = await createProject(name);
   const clonePath = path.resolve(clone.folderPath);
@@ -184,11 +199,11 @@ export async function cloneProject(sourceId: string, name: string): Promise<Proj
       const settings = db.prepare('SELECT * FROM projects WHERE id = ?').get(sourceId) as Record<string, string | number | null> | undefined;
       if (!settings) throw new Error('Source project no longer exists.');
       db.prepare(`UPDATE projects SET
-        group_id = ?, script = ?, narration_filename = ?, srt_filename = ?, thumbnail_filename = ?,
+        group_id = ?, script = ?, narration_filename = ?, srt_filename = ?,
         transition = ?, outro_image_filename = ?, outro_audio_filename = ?, outro_video_filename = ?,
         outro_gap_duration = ?, outro_duration = ?, timing_mode = ?, music_filename = ?, subtitle_style_json = ? WHERE id = ?`).run(
         settings.group_id, settings.script, settings.narration_filename, settings.srt_filename,
-        settings.thumbnail_filename, settings.transition, settings.outro_image_filename,
+        settings.transition, settings.outro_image_filename,
         settings.outro_audio_filename, settings.outro_video_filename, settings.outro_gap_duration,
         settings.outro_duration, settings.timing_mode, settings.music_filename, settings.subtitle_style_json, clone.id,
       );
@@ -209,7 +224,8 @@ export async function cloneProject(sourceId: string, name: string): Promise<Proj
 }
 
 export function getProject(id: string): Project | undefined {
-  return database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt, thumbnail_filename AS thumbnailFilename, group_id AS groupId FROM projects WHERE id = ?').get(id) as Project | undefined;
+  const project = database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt, group_id AS groupId FROM projects WHERE id = ?').get(id) as Project | undefined;
+  return project ? { ...project, thumbnailFilename: getThumbnail(id) } : undefined;
 }
 
 export function deleteProjectRecord(id: string): boolean {
