@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { getMusic, getMusicSettings, getNarration, getOutro, getProject, getScenes, getSrt, getTransition } from '@/lib/projects';
 import { randomUUID } from 'node:crypto';
 import { isSceneVideo, planSceneVideoPlayback } from '@/lib/sceneVideoPlayback';
+import { transitionDurationsForScenes } from '@/lib/transitionTiming';
 
 export const runtime = 'nodejs';
 type ExportJob = { projectName: string; output: string; progress: number; status: 'running' | 'done' | 'error'; error?: string; cancelled?: boolean; process?: ReturnType<typeof spawn> };
@@ -276,8 +277,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const finalDuration = totalDuration + (hasOutroVideo ? outro.gapDuration + outroVideoDuration : hasOutroSettings ? outro.gapDuration + outroDuration : 0);
     const durations = sceneStarts.map((time, index) => (sceneStarts[index + 1] ?? totalDuration) - time);
     const sceneTransitions = scenes.map((_, index) => index === 0 ? 'cut' : transition);
-    const transitionDurations = scenes.map((_, index) => index === 0 || transition === 'cut' ? 0 : 0.8);
-    if (transitionDurations.some((duration, index) => duration > 0 && durations[index] <= duration)) return NextResponse.json({ error: 'Transition durations must be shorter than the scenes they enter.' }, { status: 400 });
+    const transitionDurations = transitionDurationsForScenes(durations, transition !== 'cut');
     const inputDurations = durations.map((duration, index) => duration + (index < scenes.length - 1 ? transitionDurations[index + 1] : 0));
     const videoFilenames = [...new Set(scenes.map(scene => scene.image).filter(isSceneVideo))];
     const videoDurations = new Map(await Promise.all(videoFilenames.map(async filename => [filename, await probeDuration(path.join(project.folderPath, 'Images', filename))] as const)));
@@ -286,6 +286,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     await mkdir(outputDir, { recursive: true });
     const jobId = randomUUID();
     const output = path.join(outputDir, `video-${jobId}.mp4`);
+    const logPath = path.join(outputDir, `video-${jobId}.log.txt`);
     const captionsEnabled = !musicMode && burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
     const captionText = captionsEnabled && scenes.some(scene => scene.includeCaption === false) ? captionsForScenes(srt, sceneStarts, scenes) : srt;
     const glassPanelSegments = captionsEnabled ? captionPanelSegments(captionText, subtitleSize) : [];
@@ -308,8 +309,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       }), 'utf8');
     }
     const job: ExportJob = { projectName: project.name, output, progress: 0, status: 'running' };
+    const startedAt = new Date();
+    const startedTick = performance.now();
     jobs.set(jobId, job);
     void (async () => {
+      let completed = false;
       try {
         const args = ['-y', '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats'];
         for (let i = 0; i < mediaPaths.length; i++) {
@@ -349,27 +353,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           const pad = video ? `,tpad=stop_mode=clone:stop_duration=${inputDuration.toFixed(3)},trim=duration=${inputDuration.toFixed(3)}` : '';
           return `[${index}:v]${lastFrame}scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30${zoom},format=yuv420p${pad},setpts=PTS-STARTPTS[v${index}]`;
         });
-        let musicMainLabel: string | undefined;
-        let musicBackgroundLabel: string | undefined;
-        if (mixedMode && mainAudioIndex !== undefined && musicAudioIndex !== undefined) {
-          filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[voice]`);
+        const hasOutro = hasOutroSettings || hasOutroVideo;
+        const musicInputIndex = mixedMode ? musicAudioIndex : musicMode ? mainAudioIndex : undefined;
+        if (musicInputIndex !== undefined) {
           const delay = Math.round(musicSettings.start * 1000);
-          filters.push(`[${musicAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicmain]`);
-          musicMainLabel = '[musicmain]';
-          filters.push('[voice][musicmain]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mainmix]');
-        } else if (musicMode && mainAudioIndex !== undefined) {
-          const delay = Math.round(musicSettings.start * 1000);
-          filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicmain]`);
-          musicMainLabel = '[musicmain]';
+          filters.push(`[${musicInputIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicbed]`);
         }
-        if (mixedMode && musicAudioIndex !== undefined && (hasOutroSettings || hasOutroVideo)) {
-          const delay = Math.round((totalDuration + musicSettings.start) * 1000);
-          filters.push(`[${musicAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicbg]`);
-          musicBackgroundLabel = '[musicbg]';
-        } else if (musicMode && musicMainLabel !== undefined && (hasOutroSettings || hasOutroVideo)) {
-          const delay = Math.round((totalDuration + musicSettings.start) * 1000);
-          filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,volume=${musicSettings.volume.toFixed(3)},adelay=${delay}|${delay},apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS[musicbg]`);
-          musicBackgroundLabel = '[musicbg]';
+        if (mixedMode && mainAudioIndex !== undefined) {
+          filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[voice]`);
+          if (!hasOutro) filters.push('[voice][musicbed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mainmix]');
         }
         if (mediaPaths.length > 1 && sceneTransitions.some(type => type !== 'cut')) {
           let previous = '[v0]';
@@ -436,8 +428,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           if (outro.gapDuration > 0) videoSegments.push('[blackgap]');
           videoSegments.push('[outroclip]');
           filters.push(`${videoSegments.join('')}concat=n=${videoSegments.length}:v=1:a=0[finalv]`);
-          if (mixedMode) filters.push('[mainmix]atrim=duration=' + totalDuration.toFixed(3) + ',asetpts=PTS-STARTPTS[mainaudio]');
-          else if (musicMode && musicMainLabel !== undefined) filters.push(`${musicMainLabel}atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
+          if (mixedMode) filters.push('[voice]anull[mainaudio]');
+          else if (musicMode) filters.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[mainaudio]`);
           else if (mainAudioIndex !== undefined) filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
           else filters.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[mainaudio]`);
           if (outro.gapDuration > 0) filters.push(`anullsrc=r=48000:cl=stereo:d=${outro.gapDuration.toFixed(3)}[silence]`);
@@ -455,8 +447,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           if (outro.gapDuration > 0) videoSegments.push('[blackgap]');
           videoSegments.push('[outroclip]');
           filters.push(`${videoSegments.join('')}concat=n=${videoSegments.length}:v=1:a=0[finalv]`);
-          if (mixedMode) filters.push('[mainmix]atrim=duration=' + totalDuration.toFixed(3) + ',asetpts=PTS-STARTPTS[mainaudio]');
-          else if (musicMode && musicMainLabel !== undefined) filters.push(`${musicMainLabel}atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
+          if (mixedMode) filters.push('[voice]anull[mainaudio]');
+          else if (musicMode) filters.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[mainaudio]`);
           else if (mainAudioIndex !== undefined) filters.push(`[${mainAudioIndex}:a:0]aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=duration=${totalDuration.toFixed(3)},asetpts=PTS-STARTPTS[mainaudio]`);
           else filters.push(`anullsrc=r=48000:cl=stereo:d=${totalDuration.toFixed(3)}[mainaudio]`);
           if (outro.gapDuration > 0) filters.push(`anullsrc=r=48000:cl=stereo:d=${outro.gapDuration.toFixed(3)}[silence]`);
@@ -469,16 +461,47 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         } else {
           filters.push(`${videoLabel}tpad=stop_mode=clone:stop_duration=${totalDuration.toFixed(3)},trim=duration=${totalDuration.toFixed(3)},setpts=PTS-STARTPTS[finalv]`);
         }
-        if (musicBackgroundLabel !== undefined && (hasOutroSettings || hasOutroVideo)) filters.push(`[finalaudio]${musicBackgroundLabel}amix=inputs=2:duration=first:dropout_transition=0:normalize=0[finalmix]`);
+        if (musicInputIndex !== undefined && hasOutro) filters.push(`[finalaudio][musicbed]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,atrim=duration=${finalDuration.toFixed(3)}[finalmix]`);
+        const audioLabel = hasOutro ? (musicInputIndex !== undefined ? '[finalmix]' : '[finalaudio]')
+          : mixedMode ? '[mainmix]'
+          : musicMode && musicInputIndex !== undefined ? '[musicbed]'
+          : mainAudioIndex !== undefined ? `[${mainAudioIndex}:a:0]` : undefined;
+        if (audioLabel) {
+          const fadeDuration = Math.min(2, finalDuration);
+          const fadeStart = finalDuration - fadeDuration;
+          const padNarration = !hasOutro && !mixedMode && !musicMode ? `apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS,` : '';
+          filters.push(`${audioLabel}${padNarration}afade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeDuration.toFixed(3)}[fadedaudio]`);
+        }
         args.push('-filter_complex', filters.join(';'), '-map', '[finalv]');
-        if (hasOutroSettings || hasOutroVideo) args.push('-map', musicBackgroundLabel !== undefined ? '[finalmix]' : '[finalaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
-        else if (mixedMode) args.push('-map', '[mainmix]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
-        else if (musicMode && musicMainLabel !== undefined) args.push('-map', musicMainLabel, '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
-        else if (mainAudioIndex !== undefined) args.push('-map', `${mainAudioIndex}:a:0`, '-af', 'apad', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
+        if (audioLabel) args.push('-map', '[fadedaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', finalDuration.toFixed(3), '-movflags', '+faststart', output);
-        await runFfmpeg(args, job, finalDuration); job.progress = 100; job.status = 'done';
+        await runFfmpeg(args, job, finalDuration); job.progress = 100; completed = true;
       } catch (error) { if (!job.cancelled) { job.status = 'error'; job.error = error instanceof Error ? error.message : 'Video export failed.'; } }
-      finally { if (captionPath !== srtPath) await rm(captionPath, { force: true }); }
+      finally {
+        const finishedAt = new Date();
+        const elapsedSeconds = ((performance.now() - startedTick) / 1000).toFixed(3);
+        const status = job.cancelled ? 'cancelled' : completed ? 'completed' : 'failed';
+        const log = [
+          `Project: ${project.name}`,
+          `Video: ${path.basename(output)}`,
+          `Status: ${status}`,
+          `Started: ${startedAt.toISOString()}`,
+          `Finished: ${finishedAt.toISOString()}`,
+          `Export time: ${elapsedSeconds} seconds`,
+          ...(job.error ? [`Error: ${job.error}`] : []),
+        ].join('\n') + '\n';
+        try {
+          await writeFile(logPath, log, 'utf8');
+          if (completed && !job.cancelled) job.status = 'done';
+        } catch (error) {
+          if (!job.cancelled) {
+            job.status = 'error';
+            job.error = `Could not save the export log: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        } finally {
+          if (captionPath !== srtPath) await rm(captionPath, { force: true });
+        }
+      }
     })();
     return NextResponse.json({ jobId }, { status: 202 });
   } catch (error) {

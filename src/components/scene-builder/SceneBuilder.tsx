@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent as ReactDragEvent } from 'react';
 import { Button, Checkbox, Collapse, Input, InputNumber, message, Modal, Popconfirm, Progress, Select, Slider } from 'antd';
-import { AppstoreOutlined, AudioOutlined, CopyOutlined, DashboardOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, FileAddOutlined, FolderOpenOutlined, HomeOutlined, LeftOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SaveOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, AudioOutlined, CheckCircleOutlined, CopyOutlined, DashboardOutlined, DeleteOutlined, DownOutlined, DownloadOutlined, FileAddOutlined, FolderOpenOutlined, HomeOutlined, LeftOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SaveOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import { DndContext, DragOverlay, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent, type DragStartEvent } from '@dnd-kit/core';
 import { SortableContext, arrayMove, horizontalListSortingStrategy, rectSortingStrategy, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import ImageLibrary from './ImageLibrary';
@@ -161,6 +161,7 @@ export default function SceneBuilder() {
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<'home' | 'project-manager' | 'category-manager' | 'project' | 'builder' | 'composer' | 'composer-pro'>('home');
   const [exporting, setExporting] = useState(false);
+  const [exportCompleted, setExportCompleted] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportElapsedSeconds, setExportElapsedSeconds] = useState(0);
   const [burnCaptions, setBurnCaptions] = useState(true);
@@ -178,8 +179,8 @@ export default function SceneBuilder() {
   const [narrationFile, setNarrationFile] = useState('');
   const [musicFile, setMusicFile] = useState('');
   const [musicStart, setMusicStart] = useState(0);
-  const [musicVolume, setMusicVolume] = useState(0.18);
-  const savedMusicSettings = useRef({ start: 0, volume: 0.18 });
+  const [musicVolume, setMusicVolume] = useState(0.24);
+  const savedMusicSettings = useRef({ start: 0, volume: 0.24 });
   const [musicModalOpen, setMusicModalOpen] = useState(false);
   const [musicSettingsSaving, setMusicSettingsSaving] = useState(false);
   const [outroImage, setOutroImage] = useState('');
@@ -224,12 +225,12 @@ export default function SceneBuilder() {
   const visibleProjects = useMemo(() => selectedGroupId === null ? [] : selectedGroupId === 'ungrouped' ? projects.filter(item => !item.groupId) : projects.filter(item => item.groupId === selectedGroupId), [projects, selectedGroupId]);
 
   useEffect(() => {
-    if (!exporting) return;
+    if (!exporting || exportCompleted) return;
     const startedAt = Date.now();
     setExportElapsedSeconds(0);
     const timer = window.setInterval(() => setExportElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000)), 250);
     return () => window.clearInterval(timer);
-  }, [exporting]);
+  }, [exporting, exportCompleted]);
 
   useEffect(() => { void Promise.all([fetch('/api/projects').then(r => r.json()), fetch('/api/groups').then(r => r.json())]).then(([items, groupItems]: [Project[], ProjectGroup[]]) => { setProjects(items); setGroups(groupItems); if (items.length) setProject(items[0]); }).finally(() => setLoading(false)); }, []);
   useEffect(() => {
@@ -276,8 +277,8 @@ export default function SceneBuilder() {
     setTimingMode('narration');
     setMusicFile('');
     setMusicStart(0);
-    setMusicVolume(0.18);
-    savedMusicSettings.current = { start: 0, volume: 0.18 };
+    setMusicVolume(0.24);
+    savedMusicSettings.current = { start: 0, volume: 0.24 };
     setMusicModalOpen(false);
     setImportedJsonFile('');
     setProScriptInput('');
@@ -309,7 +310,7 @@ export default function SceneBuilder() {
       setTimingMode(saved.timingMode === 'music' || saved.timingMode === 'narration-music' ? saved.timingMode : 'narration');
       setNarrationFile(audio.filename ?? '');
       setMusicFile(music.filename ?? '');
-      savedMusicSettings.current = { start: Number(music.start ?? 0), volume: Number(music.volume ?? 0.18) };
+      savedMusicSettings.current = { start: Number(music.start ?? 0), volume: Number(music.volume ?? 0.24) };
       setMusicStart(savedMusicSettings.current.start);
       setMusicVolume(savedMusicSettings.current.volume);
       setOutroImage(outro.imageFilename ?? '');
@@ -789,10 +790,11 @@ export default function SceneBuilder() {
         messageApi.warning('Folder write access was not granted. The video will download through your browser instead.');
       }
     }
+    let exportSucceeded = false;
     try {
       cancelRequested.current = false;
       exportJobId.current = null;
-      setExporting(true); setExportProgress(0);
+      setExporting(true); setExportCompleted(false); setExportProgress(0);
       const response = await fetch(`/api/projects/${project.id}/export-video`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: assets.map(asset => asset.filename), scenes, transition, timingMode: view === 'composer-pro' ? timingMode : 'narration', musicSettings: savedMusicSettings.current, captions: burnCaptions, subtitleStyle }) });
       const started = await response.json();
       if (!response.ok) throw new Error(started.error ?? 'Video export failed.');
@@ -824,6 +826,7 @@ export default function SceneBuilder() {
           await writable.close();
           playExportCompleteDing();
           messageApi.success(`Video saved to the ${sourceFolder} source folder.`);
+          exportSucceeded = true;
           return;
         } catch {
           messageApi.warning('Could not write to the source folder. The video will download through your browser instead.');
@@ -832,8 +835,19 @@ export default function SceneBuilder() {
       const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; anchor.click(); URL.revokeObjectURL(url);
       playExportCompleteDing();
       messageApi.success('Video exported as MP4.');
+      exportSucceeded = true;
     } catch (error) { if (!cancelRequested.current) messageApi.error(error instanceof Error ? error.message : 'Video export failed.'); }
-    finally { exportJobId.current = null; setExporting(false); }
+    finally {
+      exportJobId.current = null;
+      if (exportSucceeded) {
+        setExportProgress(100);
+        setExportCompleted(true);
+        setExporting(true);
+      } else {
+        setExportCompleted(false);
+        setExporting(false);
+      }
+    }
   }
 
   async function cancelExport() {
@@ -842,6 +856,7 @@ export default function SceneBuilder() {
     if (jobId && project) await fetch(`/api/projects/${project.id}/export-video?jobId=${encodeURIComponent(jobId)}`, { method: 'DELETE' }).catch(() => undefined);
     exportJobId.current = null;
     setExporting(false);
+    setExportCompleted(false);
     setExportProgress(0);
     messageApi.info('Video export cancelled.');
   }
@@ -1142,7 +1157,7 @@ export default function SceneBuilder() {
     <Modal title="Create a new category" open={categoryCreateOpen} okText="Create category" onOk={() => void createGroup()} onCancel={() => { setCategoryCreateOpen(false); setNewGroupName(''); }} okButtonProps={{ disabled: !newGroupName.trim() }}>
       <Input autoFocus value={newGroupName} onChange={event => setNewGroupName(event.target.value)} onPressEnter={() => void createGroup()} placeholder="Category name" maxLength={60} />
     </Modal>
-      <Modal title={<div className="export-modal-title"><span>Exporting video</span><span className="export-elapsed">{formatElapsedTime(exportElapsedSeconds)}</span></div>} open={exporting} footer={<Button onClick={() => void cancelExport()}>Cancel export</Button>} closable={false} maskClosable={false}><p>FFmpeg is encoding your video.</p><Progress percent={exportProgress} status="active" /></Modal>
+      <Modal title={<div className="export-modal-title"><span>{exportCompleted ? 'Export complete' : 'Exporting video'}</span><span className="export-elapsed">{formatElapsedTime(exportElapsedSeconds)}</span></div>} open={exporting} onCancel={() => { if (exportCompleted) { setExporting(false); setExportCompleted(false); } else void cancelExport(); }} footer={exportCompleted ? <Button type="primary" onClick={() => { setExporting(false); setExportCompleted(false); }}>Close</Button> : <Button onClick={() => void cancelExport()}>Cancel export</Button>} closable maskClosable={false}><p>{exportCompleted ? <span className="export-complete-status"><CheckCircleOutlined /> Completed</span> : 'FFmpeg is encoding your video.'}</p><Progress percent={exportProgress} status={exportCompleted ? 'success' : 'active'} /></Modal>
     <Modal title="Transcribing narration" open={transcribing} footer={null} closable={false} maskClosable={false}><p>Whisper is transcribing the MP3 locally. This can take a little while on the first run while the model is prepared.</p><Progress percent={100} status="active" showInfo={false} /></Modal>
     <Modal title="Music settings" open={musicModalOpen && view === 'composer-pro'} okText="Save settings" cancelText="Cancel" onCancel={() => { setMusicStart(savedMusicSettings.current.start); setMusicVolume(savedMusicSettings.current.volume); setMusicModalOpen(false); }} onOk={() => void saveMusicSettings()} confirmLoading={musicSettingsSaving} okButtonProps={{ disabled: !musicFile }} centered width={520}>
       <div className="music-settings-modal">

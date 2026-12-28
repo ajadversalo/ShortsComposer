@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { cp, lstat, mkdir, rm } from 'node:fs/promises';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_SUBTITLE_STYLE, isSubtitleStyle, type SubtitleStyle } from '../types/subtitleStyle.ts';
@@ -43,7 +43,7 @@ function database() {
     try { db.exec('ALTER TABLE projects ADD COLUMN music_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN music_original_filename TEXT'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN music_start REAL NOT NULL DEFAULT 0'); } catch { /* already migrated */ }
-    try { db.exec('ALTER TABLE projects ADD COLUMN music_volume REAL NOT NULL DEFAULT 0.18'); } catch { /* already migrated */ }
+    try { db.exec('ALTER TABLE projects ADD COLUMN music_volume REAL NOT NULL DEFAULT 0.24'); } catch { /* already migrated */ }
     try { db.exec('ALTER TABLE projects ADD COLUMN subtitle_style_json TEXT'); } catch { /* already migrated */ }
     db.exec('PRAGMA foreign_keys = ON');
   }
@@ -90,8 +90,29 @@ export function assignProjectToGroup(projectId: string, groupId: string | null) 
   if (!result.changes) throw new Error('Project not found.');
 }
 
-export function getThumbnail(id: string) {
-  return null;
+const thumbnailImage = /\.(?:jpe?g|png|webp|gif|bmp|avif|svg)$/i;
+
+function firstThumbnail(folder: string): string | null {
+  try {
+    const image = readdirSync(folder, { withFileTypes: true })
+      .filter(entry => entry.isFile() && thumbnailImage.test(entry.name))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }))[0];
+    return image ? path.join(folder, image.name) : null;
+  } catch { return null; }
+}
+
+export function getThumbnailPath(project: Pick<Project, 'name' | 'folderPath'>): string | null {
+  const sourceRoot = process.env.SHORTS_SOURCE_ROOT ?? (process.platform === 'win32' ? 'D:\\Social Media\\Crime Minute' : '');
+  const sourceFolder = sourceRoot ? path.join(sourceRoot, project.name) : null;
+  if (sourceFolder && existsSync(sourceFolder)) return firstThumbnail(path.join(sourceFolder, 'thumbnail'));
+  return firstThumbnail(path.join(project.folderPath, 'thumbnail'))
+    ?? firstThumbnail(path.join(project.folderPath, 'Thumbnail'));
+}
+
+export function getThumbnail(id: string): string | null {
+  const project = database().prepare('SELECT name, folder_path AS folderPath FROM projects WHERE id = ?').get(id) as Pick<Project, 'name' | 'folderPath'> | undefined;
+  const file = project ? getThumbnailPath(project) : null;
+  return file ? path.basename(file) : null;
 }
 export function getTransition(id: string): string { return (database().prepare('SELECT transition FROM projects WHERE id = ?').get(id) as { transition: string } | undefined)?.transition ?? 'cut'; }
 export type TimingMode = 'narration' | 'music' | 'narration-music';
@@ -113,7 +134,7 @@ export function setMusicDisplayName(id: string, filename: string | null) {
 }
 export function getMusicSettings(id: string): { start: number; volume: number } {
   const row = database().prepare('SELECT music_start AS start, music_volume AS volume FROM projects WHERE id = ?').get(id) as { start?: number; volume?: number } | undefined;
-  return { start: Number.isFinite(row?.start) ? Math.max(0, row!.start!) : 0, volume: Number.isFinite(row?.volume) ? Math.min(1, Math.max(0, row!.volume!)) : 0.18 };
+  return { start: Number.isFinite(row?.start) ? Math.max(0, row!.start!) : 0, volume: Number.isFinite(row?.volume) ? Math.min(1, Math.max(0, row!.volume!)) : 0.24 };
 }
 export function setMusicSettings(id: string, start: number, volume: number) {
   database().prepare('UPDATE projects SET music_start = ?, music_volume = ? WHERE id = ?').run(Math.max(0, start), Math.min(1, Math.max(0, volume)), id);

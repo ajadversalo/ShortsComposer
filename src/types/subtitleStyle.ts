@@ -15,10 +15,10 @@ export type SubtitleStyle = {
 };
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
-  position: 'bottom',
-  positionY: 88,
+  position: 'custom',
+  positionY: 74,
   font: 'Arial',
-  size: 20,
+  size: 14,
   color: '#FFFFFF',
   outlineColor: '#000000',
   outlineWidth: 1,

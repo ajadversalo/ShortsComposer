@@ -57,7 +57,7 @@ def main() -> int:
         model = WhisperModel(model_name, device=device, compute_type=compute_type)
         segments, info = model.transcribe(
             audio,
-            language="tl",
+            language=os.environ.get("WHISPER_LANGUAGE") or None,
             initial_prompt=script_prompt or None,
             vad_filter=True,
             beam_size=5,

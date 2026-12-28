@@ -236,6 +236,7 @@ button, textarea { font: inherit; }
 .status-line { color: #929a95; font-size: 11px; }
 .export-modal-title { display: flex; align-items: center; justify-content: space-between; gap: 20px; width: 100%; }
 .export-elapsed { color: #7a847d; font: 600 12px/1 'Cascadia Code', Consolas, monospace; }
+.export-complete-status { display: inline-flex; align-items: center; gap: 7px; color: #198754; font-weight: 600; }
 .project-empty { min-height: calc(100vh - 76px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; }
 .project-empty h1 { margin: 0; font-size: 24px; }
 .project-empty p { color: var(--muted); margin: 0 0 8px; }
@@ -284,7 +285,7 @@ button, textarea { font: inherit; }
 .project-card-media { position: relative; }
 .project-card-media .project-thumbnail { margin-bottom: 12px; }
 .open-project-overlay { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); box-shadow: 0 2px 8px #0004; }
-.project-grid-thumbnails { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.project-grid-thumbnails { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
 .project-grid-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 .project-grid-grid .project-card-media,
 .project-grid-grid .project-thumbnail { aspect-ratio: 1; }
