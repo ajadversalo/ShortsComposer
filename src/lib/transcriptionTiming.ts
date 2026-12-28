@@ -33,10 +33,12 @@ function openingWordsMatch(left: string, right: string): boolean {
 }
 
 function fuzzyStart(segments: TranscriptSegment[], phrase: string, after: number): number | null {
-  const phraseWords = normalize(phrase).split(' ').filter(word => word.length > 2 || /\d/.test(word)).slice(0, 6);
+  // Keep short opening words such as "The" and "It": they mark the real
+  // beginning of a scene, even when a longer word follows immediately.
+  const phraseWords = normalize(phrase).split(' ').filter(Boolean).slice(0, 6);
   if (!phraseWords.length) return null;
   const timedWords = segments.flatMap(segment => segment.words ?? []).flatMap(word =>
-    normalize(word.word).split(' ').filter(Boolean).map(text => ({ text, start: word.start })),
+    normalize(word.word).split(' ').filter(Boolean).map(text => ({ text, start: word.start, end: word.end })),
   );
   if (timedWords.length) {
     let best: { start: number; score: number } | undefined;
@@ -46,7 +48,9 @@ function fuzzyStart(segments: TranscriptSegment[], phrase: string, after: number
       if (!openingWordsMatch(phraseWords[0], window[0] ?? '')) continue;
       // A common word such as "ang" may appear shortly before the actual
       // phrase. Its next opening word must be nearby, not a sentence later.
-      if (phraseWords.length > 1 && !window.slice(1, 4).some(candidate => openingWordsMatch(phraseWords[1], candidate))) continue;
+      if (phraseWords.length > 1 && !timedWords.slice(index + 1, index + 4).some(candidate =>
+        candidate.start - timedWords[index].end <= 0.75 && openingWordsMatch(phraseWords[1], candidate.text)
+      )) continue;
       let cursor = 0;
       let ordered = 1;
       cursor = 1;

@@ -72,3 +72,21 @@ test('uses spoken word starts within a segment and avoids an earlier generic ope
   // the word times rather than the enclosing segment's start.
   assert.deepEqual(createTimingJson(scenes, segments, 40).map(scene => scene.start), [0, 30.12, 33.14, 35.38]);
 });
+
+test('keeps a scene until its last word when the next scene starts with a repeated short word', () => {
+  const words = [
+    [12.02, 12.32, 'Reports'], [12.32, 12.68, 'said'], [12.68, 12.84, 'the'],
+    [12.84, 13.12, 'thief'], [13.12, 13.4, 'entered'], [13.4, 13.66, 'through'],
+    [13.66, 13.78, 'the'], [13.78, 14.06, 'roof.'], [14.62, 14.7, 'The'],
+    [14.7, 15.1, 'fireworks'], [15.1, 15.46, 'may'], [15.46, 15.6, 'have'],
+    [15.6, 15.78, 'masked'], [15.78, 16.02, 'the'], [16.02, 16.26, 'noise.'],
+    [16.9, 17.08, 'The'], [17.08, 17.36, 'target'], [17.36, 17.56, 'was'],
+    [17.56, 17.68, 'the'], [17.68, 18.18, "museum's"],
+  ].map(([start, end, word]) => ({ start, end, word }));
+  const segments = [{ start: 12.02, end: 18.18, text: '', words }];
+  const scenes = [
+    { image: 'scene-3.mp4', startPhrase: 'Reports said the thief entered through the roof. The fireworks may have masked the noise.' },
+    { image: 'scene-4.jpeg', startPhrase: "The target was the museum's only painting by French artist Paul Cezanne." },
+  ];
+  assert.equal(createTimingJson(scenes, segments, 20)[1].start, 16.9);
+});
