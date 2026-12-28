@@ -164,6 +164,7 @@ export default function SceneBuilder() {
   const [exportCompleted, setExportCompleted] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
   const [exportElapsedSeconds, setExportElapsedSeconds] = useState(0);
+  const [exportVideoUrl, setExportVideoUrl] = useState('');
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [narrationModalOpen, setNarrationModalOpen] = useState(false);
   const [narrationText, setNarrationText] = useState('');
@@ -846,6 +847,7 @@ export default function SceneBuilder() {
       const fileResponse = await fetch(`/api/projects/${project.id}/export-video?jobId=${encodeURIComponent(started.jobId)}&download=1`);
       if (!fileResponse.ok) throw new Error('Could not download the exported video.');
       const blob = await fileResponse.blob();
+      setExportVideoUrl(current => { if (current) URL.revokeObjectURL(current); return URL.createObjectURL(blob); });
       const filename = `${project.name.replace(/[^a-z0-9-_]+/gi, '-')}.mp4`;
       if (outputDirectory?.getFileHandle) {
         try {
@@ -888,6 +890,15 @@ export default function SceneBuilder() {
     setExportCompleted(false);
     setExportProgress(0);
     messageApi.info('Video export cancelled.');
+  }
+
+  function closeCompletedExport() {
+    setExporting(false);
+    setExportCompleted(false);
+    if (exportVideoUrl) {
+      URL.revokeObjectURL(exportVideoUrl);
+      setExportVideoUrl('');
+    }
   }
 
   async function importNarration(file?: File) {
@@ -1186,7 +1197,7 @@ export default function SceneBuilder() {
     <Modal title="Create a new category" open={categoryCreateOpen} okText="Create category" onOk={() => void createGroup()} onCancel={() => { setCategoryCreateOpen(false); setNewGroupName(''); }} okButtonProps={{ disabled: !newGroupName.trim() }}>
       <Input autoFocus value={newGroupName} onChange={event => setNewGroupName(event.target.value)} onPressEnter={() => void createGroup()} placeholder="Category name" maxLength={60} />
     </Modal>
-      <Modal title={<div className="export-modal-title"><span>{exportCompleted ? 'Export complete' : 'Exporting video'}</span><span className="export-elapsed">{formatElapsedTime(exportElapsedSeconds)}</span></div>} open={exporting} onCancel={() => { if (exportCompleted) { setExporting(false); setExportCompleted(false); } else void cancelExport(); }} footer={exportCompleted ? <Button type="primary" onClick={() => { setExporting(false); setExportCompleted(false); }}>Close</Button> : <Button onClick={() => void cancelExport()}>Cancel export</Button>} closable maskClosable={false}><p>{exportCompleted ? <span className="export-complete-status"><CheckCircleOutlined /> Completed</span> : 'FFmpeg is encoding your video.'}</p><Progress percent={exportProgress} status={exportCompleted ? 'success' : 'active'} /></Modal>
+      <Modal title={<div className="export-modal-title"><span>{exportCompleted ? 'Export complete' : 'Exporting video'}</span><span className="export-elapsed">{formatElapsedTime(exportElapsedSeconds)}</span></div>} open={exporting} width={520} onCancel={() => { if (exportCompleted) closeCompletedExport(); else void cancelExport(); }} footer={exportCompleted ? <Button type="primary" onClick={closeCompletedExport}>Close</Button> : <Button onClick={() => void cancelExport()}>Cancel export</Button>} closable={false} maskClosable={false}><p>{exportCompleted ? <span className="export-complete-status"><CheckCircleOutlined /> Completed</span> : 'FFmpeg is encoding your video.'}</p><Progress percent={exportProgress} status={exportCompleted ? 'success' : 'active'} />{exportCompleted && exportVideoUrl && <video className="export-complete-video" controls playsInline src={exportVideoUrl}>Your browser does not support video playback.</video>}</Modal>
     <Modal title="Transcribing narration" open={transcribing} footer={null} closable={false} maskClosable={false}><p>Whisper is transcribing the MP3 locally. This can take a little while on the first run while the model is prepared.</p><Progress percent={100} status="active" showInfo={false} /></Modal>
     <Modal title="Music settings" open={musicModalOpen && view === 'composer-pro'} okText="Save settings" cancelText="Cancel" onCancel={() => { setMusicStart(savedMusicSettings.current.start); setMusicVolume(savedMusicSettings.current.volume); setMusicModalOpen(false); }} onOk={() => void saveMusicSettings()} confirmLoading={musicSettingsSaving} okButtonProps={{ disabled: !musicFile }} centered width={520}>
       <div className="music-settings-modal">

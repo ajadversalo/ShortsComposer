@@ -40,47 +40,42 @@ function assColor(value: string | undefined, fallback: string) {
   return `&H00${hex.slice(4, 6)}${hex.slice(2, 4)}${hex.slice(0, 2)}`.toUpperCase();
 }
 function assTime(seconds: number) {
-  const safe = Math.max(0, seconds);
-  const hours = Math.floor(safe / 3600);
-  const minutes = Math.floor((safe % 3600) / 60);
-  const wholeSeconds = Math.floor(safe % 60);
-  const centiseconds = Math.floor((safe - Math.floor(safe)) * 100);
+  const totalCentiseconds = Math.max(0, Math.round(seconds * 100));
+  const hours = Math.floor(totalCentiseconds / 360000);
+  const minutes = Math.floor((totalCentiseconds % 360000) / 6000);
+  const wholeSeconds = Math.floor((totalCentiseconds % 6000) / 100);
+  const centiseconds = totalCentiseconds % 100;
   return `${hours}:${String(minutes).padStart(2, '0')}:${String(wholeSeconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}`;
 }
 type TimedWord = { start: number; end: number; word: string };
-function karaokeText(text: string, start: number, end: number, timedWords: TimedWord[] = []): string {
-  const tokens = text.split(/(\s+)/);
-  const wordTokens = tokens.filter(token => /\S/.test(token));
-  const wordCount = wordTokens.length;
-  if (!wordCount) return text;
-  const matchingWords = timedWords.filter(word => word.end > start && word.start < end);
-  if (matchingWords.length === wordCount) {
-    let wordIndex = 0;
-    const initialDelay = Math.max(0, Math.round((matchingWords[0].start - start) * 100));
-    return tokens.map(token => {
-      if (/\s/.test(token)) return token;
-      const word = matchingWords[wordIndex++];
-      const duration = Math.max(1, Math.round(Math.max(0.01, word.end - word.start) * 100));
-      const delay = wordIndex === 1 && initialDelay > 0 ? `{\\k${initialDelay}}` : '';
-      return `${delay}{\\k${duration}}${token}`;
-    }).join('');
-  }
-  let remaining = Math.max(wordCount, Math.round(Math.max(0, end - start) * 100));
-  let wordsLeft = wordCount;
-  return tokens.map(token => {
-    if (/\s/.test(token)) return token;
-    const duration = wordsLeft === 1 ? remaining : Math.max(1, Math.round(remaining / wordsLeft));
-    remaining -= duration;
-    wordsLeft -= 1;
-    return `{\\k${duration}}${token}`;
-  }).join('');
+function highlightedWords(text: string, start: number, end: number, timedWords: TimedWord[], highlightColor: string, baseColor: string) {
+  const tokens = text.split(/(\s+|\\N)/);
+  const wordIndexes = tokens.flatMap((token, index) => token && !/^(\s+|\\N)$/.test(token) ? [index] : []);
+  const words = timedWords.filter(word => Number.isFinite(word.start) && Number.isFinite(word.end) && word.end > start && word.start < end);
+  let cursor = 0;
+  const aligned = wordIndexes.map(index => {
+    const captionWord = normalize(tokens[index]);
+    const match = words.findIndex((word, position) => position >= cursor && position < cursor + 5 && normalize(word.word) === captionWord);
+    if (match < 0) return null;
+    cursor = match + 1;
+    return words[match];
+  });
+  const lead = 0.16;
+  const matched = aligned.flatMap((word, index) => word ? [{ word, index, start: Math.max(start, word.start - lead) }] : []);
+  return matched.flatMap((current, position) => {
+    const nextStart = matched[position + 1]?.start ?? end;
+    if (nextStart <= current.start) return [];
+    const highlightedIndexes = new Set(matched.slice(0, position + 1).map(item => wordIndexes[item.index]));
+    const colored = tokens.map((token, tokenPosition) => highlightedIndexes.has(tokenPosition) ? `{\\1c${highlightColor}}${token}{\\1c${baseColor}}` : token).join('');
+    return [{ start: current.start, end: nextStart, text: colored }];
+  });
 }
 function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number; glassBackground?: boolean; glassOpacity?: number; wordHighlight?: boolean }, timedWords: TimedWord[] = []) {
   const glass = style.glassBackground === true;
   const glassAlpha = Math.round((1 - Math.min(0.95, Math.max(0.1, style.glassOpacity ?? 0.52))) * 255).toString(16).padStart(2, '0').toUpperCase();
   const baseColor = assColor(style.color, '#FFFFFF');
   const highlightColor = assColor('#FFD54A', '#FFD54A');
-  const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,${style.font},${style.size},${style.wordHighlight ? highlightColor : baseColor},${style.wordHighlight ? baseColor : baseColor},${assColor(style.outlineColor, '#000000')},${glass ? `&H${glassAlpha}000000` : '&H80000000'},${style.bold ? -1 : 0},0,0,0,100,100,0,0,1,${style.outlineWidth},${style.shadow},${style.alignment},80,80,${style.marginV},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
+  const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,${style.font},${style.size},${baseColor},${baseColor},${assColor(style.outlineColor, '#000000')},${glass ? `&H${glassAlpha}000000` : '&H80000000'},${style.bold ? -1 : 0},0,0,0,100,100,0,0,1,${style.outlineWidth},${style.shadow},${style.alignment},80,80,${style.marginV},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
   const events = srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
     const lines = block.split(/\r?\n/);
     const timeLine = lines.find(line => line.includes('-->'));
@@ -90,10 +85,14 @@ function srtToAss(srt: string, style: { font: string; size: number; bold: boolea
     const end = parseTime(endValue);
     const textIndex = lines.indexOf(timeLine) + 1;
     const plainText = lines.slice(textIndex).join('\\N').replace(/[{}]/g, '');
-    const text = style.wordHighlight ? karaokeText(plainText, start, end, timedWords) : plainText;
-    if (!text.trim()) return [];
+    if (!plainText.trim()) return [];
     const positionTag = style.positionY === undefined ? '' : `{\\pos(540,${Math.round((style.positionY / 100) * 1920)})}`;
-    return [`Dialogue: 0,${assTime(start)},${assTime(end)},Default,,0,0,0,,${positionTag}${text}`];
+    const base = `Dialogue: 0,${assTime(start)},${assTime(end)},Default,,0,0,0,,${positionTag}${plainText}`;
+    if (!style.wordHighlight) return [base];
+    const overlays = highlightedWords(plainText, start, end, timedWords, highlightColor, baseColor).map(word =>
+      `Dialogue: 1,${assTime(word.start)},${assTime(word.end)},Default,,0,0,0,,${positionTag}${word.text}`,
+    );
+    return [base, ...overlays];
   });
   return `${header}\n${events.join('\n')}\n`;
 }
@@ -322,7 +321,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const logPath = path.join(outputDir, `video-${jobId}.log.txt`);
     const captionsEnabled = !musicMode && burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
     const captionText = captionsEnabled && scenes.some(scene => scene.includeCaption === false) ? captionsForScenes(srt, sceneStarts, scenes) : srt;
-    const wordTimings = await readFile(path.join(project.folderPath, 'Script', 'word-timing.json'), 'utf8').then(value => JSON.parse(value) as TimedWord[]).catch(() => []);
+    const wordTimings = captionsEnabled && subtitleStyle.wordHighlight === true
+      ? await readFile(path.join(project.folderPath, 'Script', 'word-timing.json'), 'utf8').then(value => JSON.parse(value) as TimedWord[]).catch(() => [])
+      : [];
+    if (captionsEnabled && subtitleStyle.wordHighlight === true && (!Array.isArray(wordTimings) || !wordTimings.length)) {
+      return NextResponse.json({ error: 'Word highlighting needs Whisper word timing. Use Transcribe MP3 to generate it, then export again.' }, { status: 400 });
+    }
     const glassPanelSegments = captionsEnabled ? captionPanelSegments(captionText, subtitleSize) : [];
     let captionPath = srtPath;
     if (captionsEnabled) {
