@@ -47,20 +47,53 @@ function assTime(seconds: number) {
   const centiseconds = Math.floor((safe - Math.floor(safe)) * 100);
   return `${hours}:${String(minutes).padStart(2, '0')}:${String(wholeSeconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}`;
 }
-function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number; glassBackground?: boolean; glassOpacity?: number }) {
+type TimedWord = { start: number; end: number; word: string };
+function karaokeText(text: string, start: number, end: number, timedWords: TimedWord[] = []): string {
+  const tokens = text.split(/(\s+)/);
+  const wordTokens = tokens.filter(token => /\S/.test(token));
+  const wordCount = wordTokens.length;
+  if (!wordCount) return text;
+  const matchingWords = timedWords.filter(word => word.end > start && word.start < end);
+  if (matchingWords.length === wordCount) {
+    let wordIndex = 0;
+    const initialDelay = Math.max(0, Math.round((matchingWords[0].start - start) * 100));
+    return tokens.map(token => {
+      if (/\s/.test(token)) return token;
+      const word = matchingWords[wordIndex++];
+      const duration = Math.max(1, Math.round(Math.max(0.01, word.end - word.start) * 100));
+      const delay = wordIndex === 1 && initialDelay > 0 ? `{\\k${initialDelay}}` : '';
+      return `${delay}{\\k${duration}}${token}`;
+    }).join('');
+  }
+  let remaining = Math.max(wordCount, Math.round(Math.max(0, end - start) * 100));
+  let wordsLeft = wordCount;
+  return tokens.map(token => {
+    if (/\s/.test(token)) return token;
+    const duration = wordsLeft === 1 ? remaining : Math.max(1, Math.round(remaining / wordsLeft));
+    remaining -= duration;
+    wordsLeft -= 1;
+    return `{\\k${duration}}${token}`;
+  }).join('');
+}
+function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number; glassBackground?: boolean; glassOpacity?: number; wordHighlight?: boolean }, timedWords: TimedWord[] = []) {
   const glass = style.glassBackground === true;
   const glassAlpha = Math.round((1 - Math.min(0.95, Math.max(0.1, style.glassOpacity ?? 0.52))) * 255).toString(16).padStart(2, '0').toUpperCase();
-  const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,${style.font},${style.size},${assColor(style.color, '#FFFFFF')},${assColor(style.color, '#FFFFFF')},${assColor(style.outlineColor, '#000000')},${glass ? `&H${glassAlpha}000000` : '&H80000000'},${style.bold ? -1 : 0},0,0,0,100,100,0,0,1,${style.outlineWidth},${style.shadow},${style.alignment},80,80,${style.marginV},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
+  const baseColor = assColor(style.color, '#FFFFFF');
+  const highlightColor = assColor('#FFD54A', '#FFD54A');
+  const header = `[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,${style.font},${style.size},${style.wordHighlight ? highlightColor : baseColor},${style.wordHighlight ? baseColor : baseColor},${assColor(style.outlineColor, '#000000')},${glass ? `&H${glassAlpha}000000` : '&H80000000'},${style.bold ? -1 : 0},0,0,0,100,100,0,0,1,${style.outlineWidth},${style.shadow},${style.alignment},80,80,${style.marginV},1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text`;
   const events = srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
     const lines = block.split(/\r?\n/);
     const timeLine = lines.find(line => line.includes('-->'));
     if (!timeLine) return [];
     const [startValue, endValue] = timeLine.split('-->').map(value => value.trim());
+    const start = parseTime(startValue);
+    const end = parseTime(endValue);
     const textIndex = lines.indexOf(timeLine) + 1;
-    const text = lines.slice(textIndex).join('\\N').replace(/[{}]/g, '');
+    const plainText = lines.slice(textIndex).join('\\N').replace(/[{}]/g, '');
+    const text = style.wordHighlight ? karaokeText(plainText, start, end, timedWords) : plainText;
     if (!text.trim()) return [];
     const positionTag = style.positionY === undefined ? '' : `{\\pos(540,${Math.round((style.positionY / 100) * 1920)})}`;
-    return [`Dialogue: 0,${assTime(parseTime(startValue))},${assTime(parseTime(endValue))},Default,,0,0,0,,${positionTag}${text}`];
+    return [`Dialogue: 0,${assTime(start)},${assTime(end)},Default,,0,0,0,,${positionTag}${text}`];
   });
   return `${header}\n${events.join('\n')}\n`;
 }
@@ -189,7 +222,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; musicSettings?: { start?: number; volume?: number }; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; zoomDirection?: 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right'; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean } };
+  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; musicSettings?: { start?: number; volume?: number }; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; zoomDirection?: 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right'; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean; wordHighlight?: boolean } };
     const musicMode = body.timingMode === 'music';
     const mixedMode = body.timingMode === 'narration-music';
     const burnCaptions = body.captions !== false;
@@ -289,6 +322,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const logPath = path.join(outputDir, `video-${jobId}.log.txt`);
     const captionsEnabled = !musicMode && burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
     const captionText = captionsEnabled && scenes.some(scene => scene.includeCaption === false) ? captionsForScenes(srt, sceneStarts, scenes) : srt;
+    const wordTimings = await readFile(path.join(project.folderPath, 'Script', 'word-timing.json'), 'utf8').then(value => JSON.parse(value) as TimedWord[]).catch(() => []);
     const glassPanelSegments = captionsEnabled ? captionPanelSegments(captionText, subtitleSize) : [];
     let captionPath = srtPath;
     if (captionsEnabled) {
@@ -306,7 +340,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         positionY: subtitlePositionY,
             glassBackground: subtitleStyle.glassBackground,
         glassOpacity: subtitleStyle.glassOpacity,
-      }), 'utf8');
+        wordHighlight: subtitleStyle.wordHighlight === true,
+      }, wordTimings), 'utf8');
     }
     const job: ExportJob = { projectName: project.name, output, progress: 0, status: 'running' };
     const startedAt = new Date();

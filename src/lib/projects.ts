@@ -1,11 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
-import { cp, lstat, mkdir, rm } from 'node:fs/promises';
+import { cp, lstat, mkdir, rm, stat } from 'node:fs/promises';
 import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_SUBTITLE_STYLE, isSubtitleStyle, type SubtitleStyle } from '../types/subtitleStyle.ts';
 
-export type Project = { id: string; name: string; folderPath: string; createdAt: string; thumbnailFilename?: string | null; groupId?: string | null };
+export type Project = { id: string; name: string; folderPath: string; createdAt: string; modifiedAt?: string; thumbnailFilename?: string | null; groupId?: string | null };
 export type ProjectGroup = { id: string; name: string; thumbnailFilename?: string | null };
 const root = path.join(process.cwd(), 'Projects');
 const dbPath = path.join(process.cwd(), 'data', 'projects.sqlite');
@@ -53,7 +53,11 @@ function database() {
 export async function listProjects(): Promise<Project[]> {
   await mkdir(path.dirname(dbPath), { recursive: true });
   const projects = database().prepare('SELECT id, name, folder_path AS folderPath, created_at AS createdAt, group_id AS groupId FROM projects ORDER BY created_at DESC').all() as unknown as Project[];
-  return projects.map(project => ({ ...project, thumbnailFilename: getThumbnail(project.id) }));
+  return Promise.all(projects.map(async project => ({
+    ...project,
+    modifiedAt: await stat(project.folderPath).then(result => result.mtime.toISOString()).catch(() => project.createdAt),
+    thumbnailFilename: getThumbnail(project.id),
+  })));
 }
 
 export function listProjectGroups(): ProjectGroup[] {

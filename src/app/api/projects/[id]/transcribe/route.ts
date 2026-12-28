@@ -106,6 +106,7 @@ export async function POST(request: Request, { params }: Context) {
     await writeFile(path.join(srtFolder, 'captions.srt'), srt, 'utf8');
     setSrt(id, 'captions.srt');
     await writeFile(path.join(scriptFolder, 'image-timing.json'), JSON.stringify(timing, null, 2), 'utf8');
+    await writeFile(path.join(scriptFolder, 'word-timing.json'), JSON.stringify(transcript.segments.flatMap(segment => segment.words ?? []), null, 2), 'utf8');
     return NextResponse.json({ srtFilename: 'captions.srt', timingFilename: 'image-timing.json', srt, timingJson: JSON.stringify(timing, null, 2), usedScript: useScript, language: transcript.language, segmentCount: transcript.segments.length, unmatchedScenes: timing.filter(item => !item.matched).map(item => item.image) });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : 'Local Whisper transcription failed.' }, { status: 503 });
