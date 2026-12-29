@@ -59,9 +59,10 @@ def main() -> int:
             audio,
             language=os.environ.get("WHISPER_LANGUAGE") or None,
             initial_prompt=script_prompt or None,
-            vad_filter=True,
+            vad_filter=False,
             beam_size=5,
             word_timestamps=True,
+            condition_on_previous_text=False,
         )
         result = {
             "language": info.language,

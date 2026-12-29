@@ -23,13 +23,15 @@ export async function GET(request: NextRequest, { params }: Context) {
 export async function PUT(request: NextRequest, { params }: Context) {
   const { id } = await params;
   if (!getProject(id)) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
-  const body = await request.json().catch(() => ({})) as { start?: unknown; volume?: unknown };
+  const body = await request.json().catch(() => ({})) as { start?: unknown; volume?: unknown; fadeOut?: unknown };
   const start = Number(body.start);
   const volume = Number(body.volume);
+  const fadeOut = body.fadeOut === undefined ? getMusicSettings(id).fadeOut : body.fadeOut;
   if (!Number.isFinite(start) || start < 0 || start > 3600) return NextResponse.json({ error: 'Music start must be between 0 and 3600 seconds.' }, { status: 400 });
   if (!Number.isFinite(volume) || volume < 0 || volume > 1) return NextResponse.json({ error: 'Music volume must be between 0 and 1.' }, { status: 400 });
-  setMusicSettings(id, start, volume);
-  return NextResponse.json({ start, volume });
+  if (typeof fadeOut !== 'boolean') return NextResponse.json({ error: 'Audio fade setting must be on or off.' }, { status: 400 });
+  setMusicSettings(id, start, volume, fadeOut);
+  return NextResponse.json({ start, volume, fadeOut });
 }
 
 export async function POST(request: NextRequest, { params }: Context) {

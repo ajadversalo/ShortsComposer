@@ -6,6 +6,7 @@ import { getMusic, getMusicSettings, getNarration, getOutro, getProject, getScen
 import { randomUUID } from 'node:crypto';
 import { isSceneVideo, planSceneVideoPlayback } from '@/lib/sceneVideoPlayback';
 import { transitionDurationsForScenes } from '@/lib/transitionTiming';
+import { currentWordEvents, matchCaptionWords, type TimedCaptionWord } from '@/lib/captionWordTiming';
 
 export const runtime = 'nodejs';
 type ExportJob = { projectName: string; output: string; progress: number; status: 'running' | 'done' | 'error'; error?: string; cancelled?: boolean; process?: ReturnType<typeof spawn> };
@@ -47,30 +48,17 @@ function assTime(seconds: number) {
   const centiseconds = totalCentiseconds % 100;
   return `${hours}:${String(minutes).padStart(2, '0')}:${String(wholeSeconds).padStart(2, '0')}.${String(centiseconds).padStart(2, '0')}`;
 }
-type TimedWord = { start: number; end: number; word: string };
-function highlightedWords(text: string, start: number, end: number, timedWords: TimedWord[], highlightColor: string, baseColor: string) {
-  const tokens = text.split(/(\s+|\\N)/);
-  const wordIndexes = tokens.flatMap((token, index) => token && !/^(\s+|\\N)$/.test(token) ? [index] : []);
-  const words = timedWords.filter(word => Number.isFinite(word.start) && Number.isFinite(word.end) && word.end > start && word.start < end);
-  let cursor = 0;
-  const aligned = wordIndexes.map(index => {
-    const captionWord = normalize(tokens[index]);
-    const match = words.findIndex((word, position) => position >= cursor && position < cursor + 5 && normalize(word.word) === captionWord);
-    if (match < 0) return null;
-    cursor = match + 1;
-    return words[match];
-  });
-  const lead = 0.16;
-  const matched = aligned.flatMap((word, index) => word ? [{ word, index, start: Math.max(start, word.start - lead) }] : []);
+function highlightedWords(text: string, start: number, end: number, timedWords: TimedCaptionWord[], highlightColor: string, baseColor: string) {
+  const { tokens, matched } = matchCaptionWords(text, start, end, timedWords);
   return matched.flatMap((current, position) => {
     const nextStart = matched[position + 1]?.start ?? end;
     if (nextStart <= current.start) return [];
-    const highlightedIndexes = new Set(matched.slice(0, position + 1).map(item => wordIndexes[item.index]));
+    const highlightedIndexes = new Set(matched.slice(0, position + 1).map(item => item.tokenIndex));
     const colored = tokens.map((token, tokenPosition) => highlightedIndexes.has(tokenPosition) ? `{\\1c${highlightColor}}${token}{\\1c${baseColor}}` : token).join('');
     return [{ start: current.start, end: nextStart, text: colored }];
   });
 }
-function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number; glassBackground?: boolean; glassOpacity?: number; wordHighlight?: boolean }, timedWords: TimedWord[] = []) {
+function srtToAss(srt: string, style: { font: string; size: number; bold: boolean; color: string; outlineColor: string; outlineWidth: number; shadow: number; alignment: number; marginV: number; positionY?: number; glassBackground?: boolean; glassOpacity?: number; wordHighlight?: boolean; wordOnly?: boolean }, timedWords: TimedCaptionWord[] = []) {
   const glass = style.glassBackground === true;
   const glassAlpha = Math.round((1 - Math.min(0.95, Math.max(0.1, style.glassOpacity ?? 0.52))) * 255).toString(16).padStart(2, '0').toUpperCase();
   const baseColor = assColor(style.color, '#FFFFFF');
@@ -87,6 +75,9 @@ function srtToAss(srt: string, style: { font: string; size: number; bold: boolea
     const plainText = lines.slice(textIndex).join('\\N').replace(/[{}]/g, '');
     if (!plainText.trim()) return [];
     const positionTag = style.positionY === undefined ? '' : `{\\pos(540,${Math.round((style.positionY / 100) * 1920)})}`;
+    if (style.wordOnly) return currentWordEvents(plainText, start, end, timedWords).map(word =>
+      `Dialogue: 0,${assTime(word.start)},${assTime(word.end)},Default,,0,0,0,,${positionTag}${word.text}`,
+    );
     const base = `Dialogue: 0,${assTime(start)},${assTime(end)},Default,,0,0,0,,${positionTag}${plainText}`;
     if (!style.wordHighlight) return [base];
     const overlays = highlightedWords(plainText, start, end, timedWords, highlightColor, baseColor).map(word =>
@@ -98,7 +89,7 @@ function srtToAss(srt: string, style: { font: string; size: number; bold: boolea
 }
 function lastSrtEnd(srt: string) { const ends = [...srt.matchAll(/-->\s*(\d{2}:\d{2}:\d{2}[,.]\d{3})/g)].map(match => parseTime(match[1])); return ends.length ? Math.max(...ends) : 0; }
 type CaptionPanelSegment = { start: number; end: number; height: number };
-function captionPanelSegments(srt: string, fontSize: number): CaptionPanelSegment[] {
+function captionPanelSegments(srt: string, fontSize: number, wordOnly = false): CaptionPanelSegment[] {
   const charsPerLine = Math.max(14, Math.floor(1080 / Math.max(1, fontSize * 0.58)));
   return srt.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/).flatMap(block => {
     const lines = block.split(/\r?\n/);
@@ -107,7 +98,7 @@ function captionPanelSegments(srt: string, fontSize: number): CaptionPanelSegmen
     const [startValue, endValue] = timeLine.split('-->').map(value => value.trim());
     const text = lines.slice(lines.indexOf(timeLine) + 1).join(' ').trim();
     if (!text) return [];
-    const lineCount = Math.max(1, Math.ceil(text.length / charsPerLine));
+    const lineCount = wordOnly ? 1 : Math.max(1, Math.ceil(text.length / charsPerLine));
     return [{
       start: parseTime(startValue),
       end: parseTime(endValue),
@@ -221,7 +212,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const project = getProject(id);
   if (!project) return NextResponse.json({ error: 'Project not found.' }, { status: 404 });
   try {
-  const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; musicSettings?: { start?: number; volume?: number }; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; zoomDirection?: 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right'; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean; wordHighlight?: boolean } };
+    const body = await request.json().catch(() => ({})) as { captions?: boolean; transition?: string; timingMode?: 'narration' | 'music' | 'narration-music'; musicSettings?: { start?: number; volume?: number; fadeOut?: boolean }; scenes?: { id?: string; image?: string; startPhrase?: string; includeCaption?: boolean; zoom?: boolean; zoomDirection?: 'top-left' | 'top' | 'top-right' | 'left' | 'center' | 'right' | 'bottom-left' | 'bottom' | 'bottom-right'; duration?: number }[]; subtitleStyle?: { position?: string; positionY?: number; font?: string; size?: number; color?: string; outlineColor?: string; outlineWidth?: number; shadow?: number; bold?: boolean; glassBackground?: boolean; glassOpacity?: number; glassBorder?: boolean; blackBackground?: boolean; wordHighlight?: boolean; wordOnly?: boolean } };
     const musicMode = body.timingMode === 'music';
     const mixedMode = body.timingMode === 'narration-music';
     const burnCaptions = body.captions !== false;
@@ -260,7 +251,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const music = musicMode || mixedMode ? getMusic(id) : null;
     const requestedMusicSettings = body.musicSettings ?? getMusicSettings(id);
     if (!Number.isFinite(requestedMusicSettings.start) || requestedMusicSettings.start! < 0 || requestedMusicSettings.start! > 3600 || !Number.isFinite(requestedMusicSettings.volume) || requestedMusicSettings.volume! < 0 || requestedMusicSettings.volume! > 1) return NextResponse.json({ error: 'Music settings must have a start between 0 and 3600 seconds and a volume between 0% and 100%.' }, { status: 400 });
-    const musicSettings = { start: requestedMusicSettings.start!, volume: requestedMusicSettings.volume! };
+    if (requestedMusicSettings.fadeOut !== undefined && typeof requestedMusicSettings.fadeOut !== 'boolean') return NextResponse.json({ error: 'Audio fade setting must be on or off.' }, { status: 400 });
+    const musicSettings = { start: requestedMusicSettings.start!, volume: requestedMusicSettings.volume!, fadeOut: requestedMusicSettings.fadeOut ?? getMusicSettings(id).fadeOut };
     if ((musicMode || mixedMode) && !music) return NextResponse.json({ error: mixedMode ? 'Choose a music MP3 before exporting with narration + music.' : 'Choose a music MP3 before exporting in music-only mode.' }, { status: 400 });
     if (mixedMode && !narration) return NextResponse.json({ error: 'Choose a narration MP3 before exporting with narration + music.' }, { status: 400 });
     const narrationPath = !musicMode && narration ? path.join(project.folderPath, 'Audio', narration) : undefined;
@@ -321,13 +313,13 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const logPath = path.join(outputDir, `video-${jobId}.log.txt`);
     const captionsEnabled = !musicMode && burnCaptions && Boolean(srt) && scenes.some(scene => scene.includeCaption !== false);
     const captionText = captionsEnabled && scenes.some(scene => scene.includeCaption === false) ? captionsForScenes(srt, sceneStarts, scenes) : srt;
-    const wordTimings = captionsEnabled && subtitleStyle.wordHighlight === true
-      ? await readFile(path.join(project.folderPath, 'Script', 'word-timing.json'), 'utf8').then(value => JSON.parse(value) as TimedWord[]).catch(() => [])
+    const wordTimings = captionsEnabled && (subtitleStyle.wordHighlight === true || subtitleStyle.wordOnly === true)
+      ? await readFile(path.join(project.folderPath, 'Script', 'word-timing.json'), 'utf8').then(value => JSON.parse(value) as TimedCaptionWord[]).catch(() => [])
       : [];
-    if (captionsEnabled && subtitleStyle.wordHighlight === true && (!Array.isArray(wordTimings) || !wordTimings.length)) {
-      return NextResponse.json({ error: 'Word highlighting needs Whisper word timing. Use Transcribe MP3 to generate it, then export again.' }, { status: 400 });
+    if (captionsEnabled && (subtitleStyle.wordHighlight === true || subtitleStyle.wordOnly === true) && (!Array.isArray(wordTimings) || !wordTimings.length)) {
+      return NextResponse.json({ error: 'Word captions need Whisper word timing. Use Transcribe MP3 to generate it, then export again.' }, { status: 400 });
     }
-    const glassPanelSegments = captionsEnabled ? captionPanelSegments(captionText, subtitleSize) : [];
+    const glassPanelSegments = captionsEnabled ? captionPanelSegments(captionText, subtitleSize, subtitleStyle.wordOnly === true) : [];
     let captionPath = srtPath;
     if (captionsEnabled) {
       captionPath = path.join(outputDir, `captions-${jobId}.ass`);
@@ -342,9 +334,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         alignment: subtitlePositionY === undefined ? subtitlePosition : 5,
         marginV: subtitleMarginV,
         positionY: subtitlePositionY,
-            glassBackground: subtitleStyle.glassBackground,
+        glassBackground: subtitleStyle.glassBackground,
         glassOpacity: subtitleStyle.glassOpacity,
         wordHighlight: subtitleStyle.wordHighlight === true,
+        wordOnly: subtitleStyle.wordOnly === true,
       }, wordTimings), 'utf8');
     }
     const job: ExportJob = { projectName: project.name, output, progress: 0, status: 'running' };
@@ -506,13 +499,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
           : musicMode && musicInputIndex !== undefined ? '[musicbed]'
           : mainAudioIndex !== undefined ? `[${mainAudioIndex}:a:0]` : undefined;
         if (audioLabel) {
+          const padNarration = !hasOutro && !mixedMode && !musicMode ? `apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS,` : '';
           const fadeDuration = Math.min(2, finalDuration);
           const fadeStart = finalDuration - fadeDuration;
-          const padNarration = !hasOutro && !mixedMode && !musicMode ? `apad,atrim=duration=${finalDuration.toFixed(3)},asetpts=PTS-STARTPTS,` : '';
-          filters.push(`${audioLabel}${padNarration}afade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeDuration.toFixed(3)}[fadedaudio]`);
+          const finalAudioFilter = musicSettings.fadeOut ? `afade=t=out:st=${fadeStart.toFixed(3)}:d=${fadeDuration.toFixed(3)}` : 'anull';
+          filters.push(`${audioLabel}${padNarration}${finalAudioFilter}[outputaudio]`);
         }
         args.push('-filter_complex', filters.join(';'), '-map', '[finalv]');
-        if (audioLabel) args.push('-map', '[fadedaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
+        if (audioLabel) args.push('-map', '[outputaudio]', '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000');
         args.push('-c:v', 'libx264', '-profile:v', 'main', '-level:v', '4.1', '-pix_fmt', 'yuv420p', '-tag:v', 'avc1', '-r', '30', '-preset', 'medium', '-crf', '20', '-t', finalDuration.toFixed(3), '-movflags', '+faststart', output);
         await runFfmpeg(args, job, finalDuration); job.progress = 100; completed = true;
       } catch (error) { if (!job.cancelled) { job.status = 'error'; job.error = error instanceof Error ? error.message : 'Video export failed.'; } }

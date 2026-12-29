@@ -183,7 +183,7 @@ button, textarea { font: inherit; }
 .timing-mode-control > span { color: #607165; font-size: 12px; }
 .music-settings-modal { display: grid; gap: 18px; }
 .music-settings-modal p { margin: 0; color: #607165; }
-.music-settings-modal label { display: grid; gap: 8px; font-weight: 600; }
+.music-settings-modal label:not(.ant-checkbox-wrapper) { display: grid; gap: 8px; font-weight: 600; }
 .music-settings-modal .ant-input-number { width: 140px; }
 .music-settings-modal .ant-slider { margin: 4px 8px 0; }
 .zoom-direction-picker { display: grid; grid-template-columns: repeat(3, 28px); gap: 2px; width: max-content; margin-top: 4px; padding: 3px; border: 1px solid #cad8ce; border-radius: 7px; background: #f5f8f5; }

@@ -13,6 +13,7 @@ export type SubtitleStyle = {
   glassBorder: boolean;
   blackBackground: boolean;
   wordHighlight?: boolean;
+  wordOnly?: boolean;
 };
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
@@ -30,6 +31,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
   glassBorder: true,
   blackBackground: false,
   wordHighlight: false,
+  wordOnly: false,
 };
 
 export function isSubtitleStyle(value: unknown): value is SubtitleStyle {
@@ -48,5 +50,6 @@ export function isSubtitleStyle(value: unknown): value is SubtitleStyle {
     && typeof style.glassOpacity === 'number' && Number.isFinite(style.glassOpacity) && style.glassOpacity >= 0.1 && style.glassOpacity <= 0.95
     && typeof style.glassBorder === 'boolean'
     && typeof style.blackBackground === 'boolean'
-    && (style.wordHighlight === undefined || typeof style.wordHighlight === 'boolean');
+    && (style.wordHighlight === undefined || typeof style.wordHighlight === 'boolean')
+    && (style.wordOnly === undefined || typeof style.wordOnly === 'boolean');
 }
